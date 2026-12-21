@@ -105,6 +105,29 @@ public:
     return false;
   }
 
+  void ReadConfigParameters(EGLDisplay display, EGLConfig config, GLInitParams &params)
+  {
+    // EGL_KHR_no_config_context permits a context without a framebuffer configuration.
+    // Its default framebuffer properties are only known once a surface is current.
+    if(!config)
+      return;
+
+    EGLint value = 0;
+    if(EGL.GetConfigAttrib(display, config, EGL_BUFFER_SIZE, &value))
+      params.colorBits = value;
+    if(EGL.GetConfigAttrib(display, config, EGL_DEPTH_SIZE, &value))
+      params.depthBits = value;
+    if(EGL.GetConfigAttrib(display, config, EGL_STENCIL_SIZE, &value))
+      params.stencilBits = value;
+
+    EGLint rgbSize[3] = {};
+    if(EGL.GetConfigAttrib(display, config, EGL_RED_SIZE, &rgbSize[0]) &&
+       EGL.GetConfigAttrib(display, config, EGL_GREEN_SIZE, &rgbSize[1]) &&
+       EGL.GetConfigAttrib(display, config, EGL_BLUE_SIZE, &rgbSize[2]) && rgbSize[0] == 10 &&
+       rgbSize[1] == 10 && rgbSize[2] == 10)
+      params.colorBits = 10;
+  }
+
   void RefreshWindowParameters(const GLWindowingData &data)
   {
     EGLDisplay display = data.egl_dpy;
@@ -116,9 +139,26 @@ public:
     {
       GLInitParams &params = driver.GetInitParams(data);
 
-      int height, width;
-      EGL.QuerySurface(display, draw, EGL_HEIGHT, &height);
-      EGL.QuerySurface(display, draw, EGL_WIDTH, &width);
+      if(!config)
+      {
+        EGLint configID = 0;
+        EGLint numConfigs = 0;
+        if(!EGL.QuerySurface(display, draw, EGL_CONFIG_ID, &configID) || configID == 0)
+          return;
+
+        EGLint attribs[] = {EGL_CONFIG_ID, configID, EGL_NONE};
+        if(!EGL.ChooseConfig(display, attribs, &config, 1, &numConfigs) || numConfigs == 0 || !config)
+          return;
+
+        // A configless context can be made current with different surface configurations.
+        // Resolve the current surface each time instead of assigning a fixed context config.
+        ReadConfigParameters(display, config, params);
+      }
+
+      int height = 0, width = 0;
+      if(!EGL.QuerySurface(display, draw, EGL_HEIGHT, &height) ||
+         !EGL.QuerySurface(display, draw, EGL_WIDTH, &width))
+        return;
 
       int colorspace = 0;
       EGL.QuerySurface(display, draw, EGL_GL_COLORSPACE, &colorspace);
@@ -127,9 +167,9 @@ public:
 
       bool isYFlipped = IsYFlipped(display, draw);
 
-      int multiSamples;
-      EGL.GetConfigAttrib(display, config, EGL_SAMPLES, &multiSamples);
-      if(multiSamples != 1 && multiSamples != 2 && multiSamples != 4 && multiSamples != 8)
+      int multiSamples = 1;
+      if(!EGL.GetConfigAttrib(display, config, EGL_SAMPLES, &multiSamples) ||
+         (multiSamples != 1 && multiSamples != 2 && multiSamples != 4 && multiSamples != 8))
       {
         multiSamples = 1;
       }
@@ -347,23 +387,12 @@ HOOK_EXPORT EGLContext EGLAPIENTRY eglCreateContext_renderdoc_hooked(EGLDisplay 
   init.width = 0;
   init.height = 0;
 
-  EGLint value;
-  EGL.GetConfigAttrib(display, config, EGL_BUFFER_SIZE, &value);
-  init.colorBits = value;
-  EGL.GetConfigAttrib(display, config, EGL_DEPTH_SIZE, &value);
-  init.depthBits = value;
-  EGL.GetConfigAttrib(display, config, EGL_STENCIL_SIZE, &value);
-  init.stencilBits = value;
+  init.colorBits = 0;
+  init.depthBits = 0;
+  init.stencilBits = 0;
+  eglhook.ReadConfigParameters(display, config, init);
   // We will set isSRGB when we see the surface.
   init.isSRGB = 0;
-
-  EGLint rgbSize[3] = {};
-  EGL.GetConfigAttrib(display, config, EGL_RED_SIZE, &rgbSize[0]);
-  EGL.GetConfigAttrib(display, config, EGL_GREEN_SIZE, &rgbSize[1]);
-  EGL.GetConfigAttrib(display, config, EGL_BLUE_SIZE, &rgbSize[2]);
-
-  if(rgbSize[0] == rgbSize[1] && rgbSize[1] == rgbSize[2] && rgbSize[2] == 10)
-    init.colorBits = 10;
 
   GLWindowingData data;
   data.egl_dpy = display;
@@ -401,6 +430,7 @@ HOOK_EXPORT EGLBoolean EGLAPIENTRY eglDestroyContext_renderdoc_hooked(EGLDisplay
     SCOPED_LOCK(glLock);
     eglhook.driver.DeleteContext(ctx);
     eglhook.contexts.erase(ctx);
+    eglhook.configs.erase(ctx);
   }
 
   return EGL.DestroyContext(dpy, ctx);

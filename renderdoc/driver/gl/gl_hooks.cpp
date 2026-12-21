@@ -208,11 +208,12 @@ void *HookedGetProcAddress(const char *func, void *realFunc)
     return (void *)&CONCAT(aliasName, _renderdoc_hooked); \
   }
 
-#define CheckUnsupported(function)                                               \
-  if(!strcmp(func, STRINGIZE(function)))                                         \
-  {                                                                              \
-    CONCAT(unsupported_real_, function) = (CONCAT(function, _hooktype))realFunc; \
-    return (void *)&CONCAT(function, _renderdoc_hooked);                         \
+#define CheckUnsupported(function)                                                 \
+  if(!strcmp(func, STRINGIZE(function)))                                           \
+  {                                                                                \
+    if(CONCAT(unsupported_real_, function) == NULL)                                \
+      CONCAT(unsupported_real_, function) = (CONCAT(function, _hooktype))realFunc; \
+    return (void *)&CONCAT(function, _renderdoc_hooked);                           \
   }
 
   ForEachSupported(CheckFunction);

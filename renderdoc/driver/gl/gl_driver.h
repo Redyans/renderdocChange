@@ -156,6 +156,9 @@ private:
 
   RDResult m_FatalError = ResultCode::Succeeded;
   rdcarray<DebugMessage> m_DebugMessages;
+  bool m_EGLImageImported = false;
+  bool m_EGLImageReported = false;
+  void TrackEGLImageTexture(GLenum target);
   template <typename SerialiserType>
   void Serialise_DebugMessages(SerialiserType &ser);
   rdcarray<DebugMessage> GetDebugMessages();
@@ -565,6 +568,18 @@ private:
       for(size_t i = 0; i < ARRAY_COUNT(m_TextureRecord); i++)
         if(m_TextureRecord[i][m_TextureUnit] == record)
           m_TextureRecord[i][m_TextureUnit] = NULL;
+      // A deleted external texture can be bound on several units at once.
+      if(record->datatype == eGL_TEXTURE_BINDING_EXTERNAL_OES)
+        for(GLResourceRecord *&binding : m_TextureRecord[TextureIdx(eGL_TEXTURE_EXTERNAL_OES)])
+          if(binding == record)
+            binding = NULL;
+    }
+    bool HasExternalTexture() const
+    {
+      for(GLResourceRecord *binding : m_TextureRecord[TextureIdx(eGL_TEXTURE_EXTERNAL_OES)])
+        if(binding)
+          return true;
+      return false;
     }
     GLResourceRecord *GetTexUnitRecord(GLenum target, GLenum texunit)
     {
@@ -599,7 +614,7 @@ private:
 
   private:
     // kept private to force everyone through accessors above
-    GLResourceRecord *m_TextureRecord[11][256];
+    GLResourceRecord *m_TextureRecord[12][256];
   };
 
   struct ClientMemoryData

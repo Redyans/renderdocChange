@@ -232,6 +232,11 @@ bool WrappedVulkan::Prepare_InitialState(WrappedVkRes *res)
     if(!state || !state->isMemoryBound)
       return true;
 
+    // Opaque AHB video images have no texel layout for vkCmdCopyImageToBuffer.
+    // Referenced images are rejected explicitly on replay rather than copied illegally.
+    if(imageInfo.isAHB && imageInfo.format == VK_FORMAT_UNDEFINED)
+      return true;
+
     bool allUndef = true;
     for(auto it = state->subresourceStates.begin(); it != state->subresourceStates.end(); ++it)
     {

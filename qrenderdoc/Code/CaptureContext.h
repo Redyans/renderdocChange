@@ -210,18 +210,15 @@ public:
   bool HasResourceCustomName(ResourceId id) override;
   void SetResourceCustomName(ResourceId id, const rdcstr &name) override;
   int32_t ResourceNameCacheID() const override { return m_CustomNameCachedID; }
-  TextureDescription *GetTexture(ResourceId id) override { return m_Textures[id]; }
+  TextureDescription *GetTexture(ResourceId id) override { return m_Textures.value(id); }
   const rdcarray<TextureDescription> &GetTextures() override { return m_TextureList; }
-  BufferDescription *GetBuffer(ResourceId id) override { return m_Buffers[id]; }
+  BufferDescription *GetBuffer(ResourceId id) override { return m_Buffers.value(id); }
   DescriptorStoreDescription *GetDescriptorStore(ResourceId id) override
   {
-    return m_DescriptorStores[id];
+    return m_DescriptorStores.value(id);
   }
   const rdcarray<BufferDescription> &GetBuffers() const override { return m_BufferList; }
-  const ActionDescription *GetAction(uint32_t eventId) override
-  {
-    return GetAction(*m_Actions, eventId);
-  }
+  const ActionDescription *GetAction(uint32_t eventId) override;
   const SDFile &GetStructuredFile() override { return *m_StructuredFile; }
   WindowingSystem CurWindowingSystem() override { return m_CurWinSystem; }
   WindowingData CreateWindowingData(QWidget *window) override;
@@ -516,6 +513,9 @@ private:
   void setupDockWindow(QWidget *shad, bool hide);
   const rdcarray<ActionDescription> *m_Actions;
   rdcarray<ActionDescription> m_EmptyActions;
+  // Capture-owned nodes, one pointer per action (not per API call).
+  rdcarray<const ActionDescription *> m_ActionIndex;
+  const ActionDescription *m_IndexedRoots = NULL;
 
   rdcarray<ShaderEncoding> m_CustomEncodings, m_TargetEncodings;
   rdcarray<ShaderSourcePrefix> m_CustomPrefixes;

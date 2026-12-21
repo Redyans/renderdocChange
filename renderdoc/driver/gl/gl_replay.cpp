@@ -2690,7 +2690,9 @@ void GLReplay::CacheTexture(ResourceId id)
 
   tex.resourceId = id;
 
-  if(res.resource.Namespace == eResUnknown || res.curType == eGL_NONE)
+  // External image storage has no ordinary GL mip levels to query on replay.
+  if(res.resource.Namespace == eResUnknown || res.curType == eGL_NONE ||
+     res.curType == eGL_TEXTURE_EXTERNAL_OES)
   {
     if(res.resource.Namespace == eResUnknown)
       RDCERR("Details for invalid texture id %s requested", ToStr(id).c_str());
@@ -2705,7 +2707,7 @@ void GLReplay::CacheTexture(ResourceId id)
     tex.creationFlags = TextureCategory::NoFlags;
     tex.msQual = 0;
     tex.msSamp = 1;
-    tex.byteSize = 1;
+    tex.byteSize = res.curType == eGL_TEXTURE_EXTERNAL_OES ? 0 : 1;
 
     m_CachedTextures[id] = tex;
     return;

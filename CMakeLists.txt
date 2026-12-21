@@ -310,6 +310,10 @@ if(ANDROID)
 
     message(STATUS "Using Android ABI ${ANDROID_ABI}")
     message(STATUS "Using Android native API level ${ANDROID_NATIVE_API_LEVEL}")
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+        # Keep helpers built with older NDKs loadable on devices with 16 KB pages.
+        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+    endif()
 endif()
 
 if(ENABLE_GLES AND NOT ENABLE_EGL)

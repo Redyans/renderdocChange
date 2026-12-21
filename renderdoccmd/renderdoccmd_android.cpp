@@ -398,8 +398,8 @@ void DisplayRendererPreview(IReplayController *renderer, TextureDisplay &display
 }
 
 // Returns the renderdoccmd arguments passed via am start
-// Examples: am start ... -e renderdoccmd "remoteserver"
-// -e renderdoccmd "replay /sdcard/capture.rdc"
+// Examples: am start ... -e breadultracmd "remoteserver"
+// -e breadultracmd "replay /sdcard/capture.rdc"
 std::vector<std::string> getRenderdoccmdArgs()
 {
   JNIEnv *env;
@@ -415,7 +415,17 @@ std::vector<std::string> getRenderdoccmdArgs()
   jmethodID gseid =
       env->GetMethodID(icl, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;");
 
-  jstring jsParam1 = (jstring)env->CallObjectMethod(intent, gseid, env->NewStringUTF("renderdoccmd"));
+  jstring key = env->NewStringUTF("breadultracmd");
+  jstring jsParam1 = (jstring)env->CallObjectMethod(intent, gseid, key);
+  env->DeleteLocalRef(key);
+
+  // Preserve compatibility with callers using the original RenderDoc command key.
+  if(!jsParam1)
+  {
+    key = env->NewStringUTF("renderdoccmd");
+    jsParam1 = (jstring)env->CallObjectMethod(intent, gseid, key);
+    env->DeleteLocalRef(key);
+  }
 
   std::vector<std::string> ret;
   if(jsParam1)    // Check if arg value found
@@ -429,6 +439,7 @@ std::vector<std::string> getRenderdoccmdArgs()
       iss >> sub;
       ret.push_back(sub);
     }
+    env->ReleaseStringUTFChars(jsParam1, param1);
   }
   android_state->activity->vm->DetachCurrentThread();
 

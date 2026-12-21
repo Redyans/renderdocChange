@@ -157,6 +157,7 @@ enum
 
 // This MUST match the package name in the build process that generates per-architecture packages
 #define RENDERDOC_ANDROID_PACKAGE_BASE "org.breadultra.launch"
+#define RENDERDOC_ANDROID_PACKAGE_REVISION "android-capture-151c"
 
 /////////////////////////////////////////////////
 // Debugging features configuration

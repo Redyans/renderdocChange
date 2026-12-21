@@ -1,0 +1,65 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Bread · 帧对比与性能分析</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10161e;color:#e0e9f4;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1560px;margin:auto;padding:24px 3vw 80px}
+h1{font-weight:600;font-size:24px;margin:0 0 15px}h2{font-size:17px;margin:26px 0 8px}small,p{color:#a7bbce}select,input,button{background:#202d3e;color:#edf3ff;border:1px solid #405267;border-radius:6px;padding:8px;margin:3px 7px 3px 0;max-width:100%}
+button{cursor:pointer}b,a,summary{color:#71dfc1}a{word-break:break-all}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 Consolas,monospace;color:#b5cee7}
+.cards{display:flex;gap:10px;flex-wrap:wrap}.card{border:1px solid #2e4052;border-radius:10px;padding:12px 20px;min-width:138px;background:#18212d;flex:1}.card b{display:block;font-size:23px}
+.scroll{max-height:48vh;overflow:auto;border:1px solid #2b3a48;border-radius:8px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:13px}th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid #2b3a48;max-width:490px;overflow-wrap:anywhere}th{background:#243344;position:sticky;top:0;cursor:pointer}tr:hover{background:#203446}details{margin:7px 0}summary{cursor:pointer}.warn{color:#fac17b}
+#hero{position:relative;overflow:hidden;background:#070b0f}#hero img{display:block;width:100%;max-height:64vh;object-fit:contain}#hero img+img{position:absolute;inset:0;height:100%}#line{position:absolute;top:0;bottom:0;width:2px;background:white}#slider{width:100%;accent-color:#57d5b9;cursor:ew-resize}#gallery{max-width:1150px;margin:auto}
+</style>
+<main><h1>Bread　/　帧对比与性能分析</h1><div id="errors" class="warn"></div>
+<select id="pick"></select><a href="results.json">原始 JSON</a>　<a id="file">当前帧 JSON</a>
+<div id="info"></div><div id="cards" class="cards"></div><section id="gallery"><h2>画面对比</h2><select id="pair"></select><span id="measure"></span><div id="hero"><img id="after"><img id="before"><div id="line"></div></div><input type="range" id="slider" value="50" min="0" max="100" aria-label="分割线"></section>
+<div id="tables"></div><div id="sources"></div>
+<script id="data" type="application/json">/*REPORT_DATA*/</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('data').textContent), $=id=>document.getElementById(id), frames=data.frames;
+function el(parent,tag,text,cls){const v=document.createElement(tag);if(text!=null)v.textContent=text;if(cls)v.className=cls;parent.append(v);return v}
+function fmt(v){return v==null?'—':typeof v==='number'?+v.toFixed(5):typeof v==='object'?JSON.stringify(v):v}
+function short(s){return s?s.split('|').map(x=>x.split('-').slice(0,2).join('-').slice(0,19)).join(' / '):'—'}
+function detail(parent,name,value){let d=el(parent,'details');el(d,'summary',name);d.ontoggle=()=>{if(d.open&&d.children.length===1)el(d,'pre',JSON.stringify(value,null,2))}}
+function section(title,desc,cols,rows,sort,inspect){
+ const base=$('tables');el(base,'h2',title+' · '+rows.length);if(desc)el(base,'p',desc);
+ const q=el(base,'input');q.placeholder='筛选名称、事件或哈希'; const pager=el(base,'span'),prev=el(base,'button','上一页'),next=el(base,'button','下一页');
+ let page=0,dir=-1; const t=el(el(base,'div',null,'scroll'),'table'),head=el(t,'thead'),tr=el(head,'tr'),body=el(t,'tbody');
+ cols.forEach((k,i)=>{el(tr,'th',k).onclick=()=>{dir=sort===i?-dir:-1;sort=i;page=0;draw()}});
+ function draw(){let subset=q.value?rows.filter(r=>r.slice(0,cols.length).join(' ').toLowerCase().includes(q.value.toLowerCase())):rows.slice();
+ if(sort>=0)subset.sort((a,b)=>a[sort]==null?1:b[sort]==null?-1:dir*(a[sort]>b[sort]?1:a[sort]<b[sort]?-1:0));
+ const n=Math.max(1,Math.ceil(subset.length/80));page=Math.min(page,n-1);pager.textContent=' '+(page+1)+' / '+n+'　';prev.disabled=!page;next.disabled=page+1>=n;body.replaceChildren();
+ for(const r of subset.slice(page*80,page*80+80)){const tr=el(body,'tr');cols.forEach((c,i)=>el(tr,'td',fmt(r[i])));if(inspect)inspect(el(tr,'td'),r[r.length-1])}}
+ if(inspect)el(tr,'th','明细');q.oninput=()=>{page=0;draw()};prev.onclick=()=>{page--;draw()};next.onclick=()=>{page++;draw()};draw()
+}
+function slider(){const p=$('slider').value;$('before').style.clipPath='inset(0 '+(100-p)+'% 0 0)';$('line').style.left=p+'%'}
+$('slider').oninput=slider;slider();
+function change(){
+ const f=frames[+$('pick').value];if(!f)return;
+ $('file').href=f.dir+'/frame.json';$('tables').replaceChildren();$('cards').replaceChildren();$('info').replaceChildren();
+ el($('info'),'p',[f.file, f.driver,f.build,'回放 '+f.target,'打开 '+fmt(f.openSeconds)+' s'].join('　'));for(const s of f.warnings)el($('info'),'div',s,'warn');
+ for(const [k,v] of Object.entries({'绘制':f.draws,'计算调度':f.dispatches,'阶段着色器':Object.keys(f.shaders).length,'实测组合':Object.keys(f.combinations).length,'纹理 MiB':f.textureBytes/1048576||null,'缓冲区 MiB':f.bufferBytes/1048576||null,'已计时 GPU ms':f.gpuMs,'计时覆盖':f.measured+'/'+f.events.length})){
+ const d=el($('cards'),'div',k,'card');el(d,'b',fmt(v))}
+ const list=[];const pair=$('pair');pair.replaceChildren();
+ function add(label,a,b,delta){if(a&&b){el(pair,'option',label).value=list.length;list.push([a,b,delta])}}
+ const src=f=>f.dir+'/'+(f.output||f.thumbnail);
+ for(const edit of f.replacements||[])if(edit.success)add('原始 ↔ '+edit.file,src(f),f.dir+'/'+edit.output,edit.delta);
+ for(const d of data.comparisons.filter(d=>d.b===f.dir||d.a===f.dir)){
+ const other=frames.find(s=>s.dir===d.b);if((other.output||other.thumbnail)&&(frames[0].output||frames[0].thumbnail))add(frames[0].label+' ↔ '+other.label,src(frames[0]),src(other),d.image)}
+ if(f.output||f.thumbnail)add('当前帧',src(f),src(f),null);
+ $('gallery').hidden=!list.length;pair.onchange=()=>{let [a,b,d]=list[+pair.value];$('before').src=a;$('after').src=b;$('measure').textContent=d?(d.status==='measured'?'变化 '+fmt(100*d.ratio)+'% · 平均绝对误差 '+fmt(d.meanAbs)+' · 峰值 '+d.peak:'分辨率不同，仅供目视对比'):'仅供目视对比'};if(list.length)pair.onchange();
+ if(data.comparisons.length)section('回归检查','第一帧为基准。像素按 RGB 最大通道差 > '+data.tolerance+' 计入，允许比例 '+fmt(data.maxChanged*100)+'%。不同构建、尺寸或缺失证据需要复核。',['基准','目标','结论','变化 %','修改事件','新增','移除'],data.comparisons.map(d=>[d.a,d.b,d.status,d.image&&d.image.ratio!=null?100*d.image.ratio:null,d.rows.filter(r=>Object.keys(r.changes).length).length,d.rows.filter(r=>r.match==='added').length,d.rows.filter(r=>r.match==='removed').length]),-1);
+ if(f.replacements?.length)section('Shader 修改验证','按原始 SHA-256、阶段和入口定位。每次修改后移除替换，再次导出并核对原图。',['源文件','编译与恢复','产生像素变化','已恢复'],f.replacements.map(e=>[e.file,e.success,e.changed,e.restored,e]),-1,(p,e)=>detail(p,'日志',e));
+ for(const d of data.comparisons.filter(d=>d.b===f.dir))section('事件与材质差异','优先按 Pass、着色器和几何计数唯一配对。pass+order 是同 Pass 内顺序推测，需复核。纹理按名称和规格比较，内容可能不同。',['基准 EID','当前 EID','匹配方式','Pass','差异项','Δ GPU ms'],d.rows.map(r=>[r.a,r.b,r.match,r.label,Object.keys(r.changes).length,r.deltaMs,r]),4,(p,r)=>detail(p,'参数 / 绑定',r.changes));
+ const stats=o=>Object.entries(o).map(([k,v])=>[k,v.events,v.measured,v.gpuMs,v.gpuPercent]);
+ section('Pass 热点','占比分母为本次回放中有有效 GPU 计时的 Draw 和 Dispatch 之和，未包含 CPU、呈现等待和无效样本。资源大小为逻辑字节，不代表实际驻留。',['Pass','事件','有效计时','GPU ms','占比 %'],stats(f.passes),3);
+ section('事件与材质参数','参数明细保留变量类型、行列数及值，可查 UnityPerMaterial、全局量和纹理。',['EID','Pass','调用','索引 / 顶点','实例','GPU ms','占比 %'],f.events.map(e=>[e.eid,e.pass,e.kind,e.indices,e.instances,e.gpuMs,e.gpuPercent,e]),5,(p,e)=>detail(p,'查看',e));
+ section('变体组合','按当前帧真实绑定的各阶段源码或字节码、入口和阶段去重。编译后无法恢复已裁剪的 Unity 关键字。',['阶段指纹','事件','有效计时','GPU ms','占比 %'],stats(f.combinations).map(r=>[short(r[0]),...r.slice(1),r[0]]),3,(p,r)=>detail(p,'完整组合',r));
+ section('Shader 指令','静态 SPIR-V 模块和函数体操作数。GLSL 使用 glslang 重新编译，不能代表设备 ISA 或动态执行条数。关联耗时为包含该阶段的绘制或调度，跨阶段不可相加。',['阶段','SHA-256','来源','模块','函数体','图像操作 87–99','调用数','关联耗时 %'],Object.values(f.shaders).map(s=>[s.stage,s.sha256,s.ops.source||'不可用',s.ops.moduleOps,s.ops.functionOps,s.ops.imageOps87to99,s.events.length,s.drawPercent,s]),7,(p,s)=>{el(p,'a','源文件').href=f.dir+'/'+s.file; detail(p,'宏与事件',s)});
+}
+for(const err of data.errors)el($('errors'),'pre',err);
+frames.forEach((f,i)=>el($('pick'),'option',(i+1)+'　'+f.label+'　'+f.build).value=i);$('pick').onchange=change;$('pick').selectedIndex=frames.length>1?1:0;change();
+if(!frames.length){$('gallery').hidden=true;$('file').hidden=true;$('pick').hidden=true}
+for(const s of data.sources){el($('sources'),'h2','Unity 变体 · '+s.file);el($('sources'),'p','以下为显式 pragma 组合数量，仅扣除 skip_variants。未展开 include、内置宏、条件编译、平台和构建裁剪。每段最多展示 256 种组合。');s.programs.forEach((v,i)=>detail($('sources'),'Program '+(i+1)+' · '+v.count+' 种组合',v))}
+</script></main></html>

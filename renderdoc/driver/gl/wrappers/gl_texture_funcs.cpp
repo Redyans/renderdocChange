@@ -3140,6 +3140,7 @@ void WrappedOpenGL::Common_glTextureImage2DEXT(ResourceId texId, GLenum target, 
 
   if(level == 0)
   {
+    GetResourceManager()->ForgetEGLImage(texId);
     m_Textures[texId].width = width;
     m_Textures[texId].height = height;
     m_Textures[texId].depth = 1;
@@ -4063,6 +4064,7 @@ void WrappedOpenGL::Common_glCompressedTextureImage2DEXT(ResourceId texId, GLenu
 
   if(level == 0)
   {
+    GetResourceManager()->ForgetEGLImage(texId);
     m_Textures[texId].width = width;
     m_Textures[texId].height = height;
     m_Textures[texId].depth = 1;
@@ -4666,6 +4668,7 @@ void WrappedOpenGL::Common_glCopyTextureImage2DEXT(GLResourceRecord *record, GLe
 
   if(level == 0)
   {
+    GetResourceManager()->ForgetEGLImage(texId);
     m_Textures[texId].width = width;
     m_Textures[texId].height = height;
     m_Textures[texId].depth = 1;
@@ -4928,6 +4931,7 @@ void WrappedOpenGL::Common_glTextureStorage2DEXT(ResourceId texId, GLenum target
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(texId);
     m_Textures[texId].width = width;
     m_Textures[texId].height = height;
     m_Textures[texId].depth = 1;
@@ -7375,26 +7379,63 @@ void WrappedOpenGL::glTextureFoveationParametersQCOM(GLuint texture, GLuint laye
   }
 }
 
+void WrappedOpenGL::TrackEGLImageTexture(GLenum target)
+{
+  if(!IsCaptureMode(m_State))
+    return;
+  if(IsActiveCapturing(m_State))
+    m_EGLImageImported = true;
+
+  // External bindings are tracked separately. For normal texture targets query the actual
+  // binding, since a producer may update storage through a shared context.
+  if(target == eGL_TEXTURE_EXTERNAL_OES || IsProxyTarget(target))
+    return;
+  GLenum binding = TextureBinding(target);
+  if(binding != eGL_NONE)
+  {
+    GLint name = 0;
+    GL.glGetIntegerv(binding, &name);
+    if(name)
+      GetResourceManager()->TrackEGLImage(GetResourceManager()->GetResID(TextureRes(GetCtx(), name)));
+  }
+}
+
 void WrappedOpenGL::glEGLImageTargetRenderbufferStorageOES(GLenum target, GLeglImageOES image)
 {
   GL.glEGLImageTargetRenderbufferStorageOES(target, image);
+  if(image && target == eGL_RENDERBUFFER && IsCaptureMode(m_State))
+  {
+    GetResourceManager()->TrackEGLImage(GetCtxData().m_Renderbuffer);
+    if(IsActiveCapturing(m_State))
+      m_EGLImageImported = true;
+  }
 }
 
 void WrappedOpenGL::glEGLImageTargetTexStorageEXT(GLenum target, GLeglImageOES image,
                                                   const GLint *attrib_list)
 {
   GL.glEGLImageTargetTexStorageEXT(target, image, attrib_list);
+  if(image)
+    TrackEGLImageTexture(target);
 }
 
 void WrappedOpenGL::glEGLImageTargetTexture2DOES(GLenum target, GLeglImageOES image)
 {
   GL.glEGLImageTargetTexture2DOES(target, image);
+  if(image)
+    TrackEGLImageTexture(target);
 }
 
 void WrappedOpenGL::glEGLImageTargetTextureStorageEXT(GLuint texture, GLeglImageOES image,
                                                       const GLint *attrib_list)
 {
   GL.glEGLImageTargetTextureStorageEXT(texture, image, attrib_list);
+  if(image && texture && IsCaptureMode(m_State))
+  {
+    GetResourceManager()->TrackEGLImage(GetResourceManager()->GetResID(TextureRes(GetCtx(), texture)));
+    if(IsActiveCapturing(m_State))
+      m_EGLImageImported = true;
+  }
 }
 
 #pragma endregion

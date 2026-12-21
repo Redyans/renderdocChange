@@ -203,7 +203,14 @@ if(ANDROID)
     # APK_VERSION_CODE corresponds to android:versionCode, an internal integer value that can be queried. Higher numbers indicate more recent versions.
     # APK_VERSION_NAME corresponds to android:versionName, a string value that is displayed to the user.
     set(APK_VERSION_CODE "${RENDERDOC_VERSION_MAJOR}${RENDERDOC_VERSION_MINOR}")
-    set(APK_VERSION_NAME ${GIT_COMMIT_HASH})
+    file(STRINGS "${CMAKE_SOURCE_DIR}/renderdoc/common/globalconfig.h" ANDROID_REVISION_DEFINE
+         REGEX "^#define RENDERDOC_ANDROID_PACKAGE_REVISION ")
+    string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1"
+           ANDROID_PACKAGE_REVISION "${ANDROID_REVISION_DEFINE}")
+    if(NOT ANDROID_PACKAGE_REVISION MATCHES "^[A-Za-z0-9_-]+$")
+        message(FATAL_ERROR "Could not determine RENDERDOC_ANDROID_PACKAGE_REVISION")
+    endif()
+    set(APK_VERSION_NAME "${GIT_COMMIT_HASH}-${ANDROID_PACKAGE_REVISION}")
     message(STATUS "Building APK versionCode ${APK_VERSION_CODE}, versionName ${APK_VERSION_NAME}")
 
     # Set the package name based on the ABI
@@ -219,7 +226,17 @@ if(ANDROID)
         message(FATAL_ERROR "ABI ${ANDROID_ABI} is not supported.")
     endif()
 
-    set(RENDERDOC_ANDROID_PACKAGE_NAME "org.renderdoc.renderdoccmd.${ABI_EXTENSION_NAME}")
+    # Keep the desktop package lookup and generated APK identity in sync.
+    file(STRINGS "${CMAKE_SOURCE_DIR}/renderdoc/common/globalconfig.h" ANDROID_PACKAGE_DEFINE
+         REGEX "^#define RENDERDOC_ANDROID_PACKAGE_BASE ")
+    string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1"
+           ANDROID_PACKAGE_BASE "${ANDROID_PACKAGE_DEFINE}")
+    if(NOT ANDROID_PACKAGE_BASE MATCHES "^[A-Za-z][A-Za-z0-9_.]+$")
+        message(FATAL_ERROR "Could not determine RENDERDOC_ANDROID_PACKAGE_BASE")
+    endif()
+    set(RENDERDOC_ANDROID_PACKAGE_NAME "${ANDROID_PACKAGE_BASE}.${ABI_EXTENSION_NAME}")
+    string(REPLACE "." "/" ANDROID_PACKAGE_PATH "${RENDERDOC_ANDROID_PACKAGE_NAME}")
+    set(RENDERDOC_ANDROID_TARGET_SDK "34" CACHE STRING "Android helper target SDK")
 
     set(APK_FILE ${CMAKE_BINARY_DIR}/bin/${RENDERDOC_ANDROID_PACKAGE_NAME}.apk)
     add_custom_target(apk ALL
@@ -228,7 +245,7 @@ if(ANDROID)
     option(ENABLE_CUSTOM_WRAP_SCRIPT "Enable custom wrap.sh on Android to workaround Android bug" ON)
 
     # Copy in android package files, replacing the package name with the architecture-specific package name
-    configure_file(android/Loader.java ${CMAKE_CURRENT_BINARY_DIR}/src/org/renderdoc/renderdoccmd/Loader.java)
+    configure_file(android/Loader.java ${CMAKE_CURRENT_BINARY_DIR}/src/${ANDROID_PACKAGE_PATH}/Loader.java)
     configure_file(android/AndroidManifest.xml ${CMAKE_CURRENT_BINARY_DIR}/AndroidManifest.xml)
     configure_file(android/icon.png ${CMAKE_CURRENT_BINARY_DIR}/res/drawable/icon.png COPYONLY)
 
@@ -236,6 +253,8 @@ if(ANDROID)
                        DEPENDS renderdoc
                        DEPENDS renderdoccmd
                        DEPENDS ${KEYSTORE}
+                       DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/AndroidManifest.xml
+                       DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/src/${ANDROID_PACKAGE_PATH}/Loader.java
                        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
                        COMMAND ${CMAKE_COMMAND} -E make_directory libs/lib/${ANDROID_ABI}
                        COMMAND ${CMAKE_COMMAND} -E make_directory obj
@@ -302,12 +321,12 @@ if(ANDROID)
     if(NOT EXISTS ${D8_SCRIPT})
         set(DEX_COMMAND ${BUILD_TOOLS}/dx${TOOL_SCRIPT_EXTENSION} --dex --output=bin/classes.dex ./obj)
     else()
-        set(DEX_COMMAND ${D8_SCRIPT} --output ./bin/ ./obj/org/renderdoc/renderdoccmd/${ABI_EXTENSION_NAME}/*.class)
+        set(DEX_COMMAND ${D8_SCRIPT} --output ./bin/ ./obj/${ANDROID_PACKAGE_PATH}/*.class)
     endif()
 
     add_custom_command(OUTPUT ${APK_FILE} APPEND
                        COMMAND ${BUILD_TOOLS}/aapt package -f -m -S res -J src -M AndroidManifest.xml -I ${ANDROID_JAR}
-                       COMMAND ${JAVA_BIN}/javac -d ./obj -source ${JAVA_TARGET} -target ${JAVA_TARGET} -bootclasspath ${RT_JAR} -classpath "${CLASS_PATH}" -sourcepath src src/org/renderdoc/renderdoccmd/*.java
+                       COMMAND ${JAVA_BIN}/javac -d ./obj -source ${JAVA_TARGET} -target ${JAVA_TARGET} -bootclasspath ${RT_JAR} -classpath "${CLASS_PATH}" -sourcepath src src/${ANDROID_PACKAGE_PATH}/Loader.java
                        COMMAND ${DEX_COMMAND}
                        COMMAND ${BUILD_TOOLS}/aapt package -f -M AndroidManifest.xml --version-code ${APK_VERSION_CODE} --version-name ${APK_VERSION_NAME} -S res -I ${ANDROID_JAR} -F RenderDocCmd-unaligned.apk bin libs
                        COMMAND ${BUILD_TOOLS}/zipalign -f 4 RenderDocCmd-unaligned.apk RenderDocCmd.apk

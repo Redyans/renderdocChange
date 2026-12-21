@@ -170,6 +170,20 @@ MainWindow::MainWindow(ICaptureContext &ctx) : QMainWindow(NULL), ui(new Ui::Mai
 
   QObject::connect(ui->menu_Tools, &QMenu::aboutToShow, this, &MainWindow::updateToolsMenuOptions);
 
+#if defined(Q_OS_WIN)
+  const QString analysisTool = QCoreApplication::applicationDirPath() + lit("/BreadFrames.exe");
+  if(QFileInfo::exists(analysisTool))
+  {
+    ui->menu_Tools->addAction(tr("Frame comparison and profiling..."), this, [this, analysisTool]() {
+      QStringList args;
+      if(m_Ctx.IsCaptureLoaded() && m_Ctx.IsCaptureLocal())
+        args << m_Ctx.GetCaptureFilename();
+      if(!QProcess::startDetached(analysisTool, args, QCoreApplication::applicationDirPath()))
+        RDDialog::critical(this, tr("Frame comparison"), tr("Could not start %1.").arg(analysisTool));
+    });
+  }
+#endif
+
   ui->menu_Load_Layout->addSeparator();
   ui->menu_Load_Layout->addAction(tr("Restore Factory Layout"), this,
                                   &MainWindow::ResetFactoryLayout);

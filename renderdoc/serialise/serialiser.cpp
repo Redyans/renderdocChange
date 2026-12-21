@@ -491,6 +491,7 @@ void Serialiser<SerialiserMode::Writing>::SkipCurrentChunk()
   RDCERR("SkipCurrentChunk is only supported when reading");
 }
 
+template <>
 void Serialiser<SerialiserMode::Writing>::EndChunk()
 {
   m_ActionChunk = false;

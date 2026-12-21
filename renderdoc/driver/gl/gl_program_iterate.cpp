@@ -368,6 +368,8 @@ void DoSerialise(SerialiserType &ser, ProgramUniformValue &el)
     case eGL_DOUBLE_VEC4: baseType = VarType::Double; break;
     case eGL_SAMPLER_1D:
     case eGL_SAMPLER_2D:
+    case eGL_SAMPLER_EXTERNAL_OES:
+    case eGL_SAMPLER_EXTERNAL_2D_Y2Y_EXT:
     case eGL_SAMPLER_3D:
     case eGL_SAMPLER_CUBE:
     case eGL_SAMPLER_CUBE_MAP_ARRAY:
@@ -763,6 +765,8 @@ static void ForAllProgramUniforms(SerialiserType *ser, CaptureState state,
           // treat all samplers as just an int (since they just store their binding value)
           case eGL_SAMPLER_1D:
           case eGL_SAMPLER_2D:
+          case eGL_SAMPLER_EXTERNAL_OES:
+          case eGL_SAMPLER_EXTERNAL_2D_Y2Y_EXT:
           case eGL_SAMPLER_3D:
           case eGL_SAMPLER_CUBE:
           case eGL_SAMPLER_CUBE_MAP_ARRAY:
@@ -1080,6 +1084,8 @@ static void ForAllProgramUniforms(SerialiserType *ser, CaptureState state,
           // treat all samplers as just an int (since they just store their binding value)
           case eGL_SAMPLER_1D:
           case eGL_SAMPLER_2D:
+          case eGL_SAMPLER_EXTERNAL_OES:
+          case eGL_SAMPLER_EXTERNAL_2D_Y2Y_EXT:
           case eGL_SAMPLER_3D:
           case eGL_SAMPLER_CUBE:
           case eGL_SAMPLER_CUBE_MAP_ARRAY:

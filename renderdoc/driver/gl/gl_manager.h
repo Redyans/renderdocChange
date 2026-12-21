@@ -134,6 +134,7 @@ public:
 
   inline void RemoveResourceRecord(ResourceId id)
   {
+    ForgetEGLImage(id);
     GLResourceRecord *record = ResourceManager::GetResourceRecord(id);
 
     if(record)
@@ -167,6 +168,27 @@ public:
   }
 
   void UnregisterResource(GLResource res);
+
+  // Track imported storage by object lifetime, never by the recyclable GL name or EGL handle.
+  void TrackEGLImage(ResourceId id)
+  {
+    if(id != ResourceId())
+      m_EGLImages.insert(id);
+  }
+  void ForgetEGLImage(ResourceId id) { m_EGLImages.erase(id); }
+  bool ReferencesEGLImage()
+  {
+    if(m_EGLImages.empty())
+      return false;
+    SCOPED_LOCK(m_Lock);
+    for(ResourceId id : m_EGLImages)
+    {
+      auto it = m_FrameReferencedResources.find(id);
+      if(it != m_FrameReferencedResources.end() && it->second != eFrameRef_None)
+        return true;
+    }
+    return false;
+  }
 
   ResourceId GetResID(GLResource res)
   {
@@ -333,6 +355,7 @@ private:
   std::map<GLsync, ResourceId> m_SyncIDs;
   std::map<GLuint, GLsync> m_CurrentSyncs;
   std::map<ResourceId, rdcstr> m_Names;
+  std::set<ResourceId> m_EGLImages;
   int64_t m_SyncName;
 
   struct FBOCache

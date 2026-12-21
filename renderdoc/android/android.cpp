@@ -28,6 +28,7 @@
 #include "api/replay/version.h"
 #include "common/formatting.h"
 #include "common/threading.h"
+#include "common/timing.h"
 #include "core/core.h"
 #include "core/remote_server.h"
 #include "core/settings.h"
@@ -44,22 +45,33 @@ RDOC_CONFIG(bool, Android_Debug_ProcessLaunch, false,
 
 namespace Android
 {
-void adbForwardPorts(uint16_t portbase, const rdcstr &deviceID, uint16_t jdwpPort, int pid,
+bool adbForwardPorts(uint16_t portbase, const rdcstr &deviceID, uint16_t jdwpPort, int pid,
                      bool silent)
 {
-  const char *forwardCommand = "forward tcp:%i localabstract:breadultra_%i";
+  const char *forwardCommand = "forward tcp:%i localabstract:renderdoc_%i";
 
-  adbExecCommand(deviceID,
-                 StringFormat::Fmt(forwardCommand, portbase + RenderDoc_ForwardRemoteServerOffset,
-                                   RenderDoc_RemoteServerPort),
-                 ".", silent);
-  adbExecCommand(deviceID,
-                 StringFormat::Fmt(forwardCommand, portbase + RenderDoc_ForwardTargetControlOffset,
-                                   RenderDoc_FirstTargetControlPort),
-                 ".", silent);
+  Process::ProcessResult server = adbExecCommand(
+      deviceID,
+      StringFormat::Fmt(forwardCommand, portbase + RenderDoc_ForwardRemoteServerOffset,
+                        RenderDoc_RemoteServerPort),
+      ".", silent);
+  Process::ProcessResult target = adbExecCommand(
+      deviceID,
+      StringFormat::Fmt(forwardCommand, portbase + RenderDoc_ForwardTargetControlOffset,
+                        RenderDoc_FirstTargetControlPort),
+      ".", silent);
 
   if(jdwpPort && pid)
     adbExecCommand(deviceID, StringFormat::Fmt("forward tcp:%hu jdwp:%i", jdwpPort, pid));
+
+  if(server.retCode != 0 || target.retCode != 0)
+  {
+    if(!silent)
+      RDCERR("ADB forwarding failed for %s: %s %s", deviceID.c_str(), server.strStderror.c_str(),
+             target.strStderror.c_str());
+    return false;
+  }
+  return true;
 }
 
 uint16_t GetJdwpPort()
@@ -284,7 +296,6 @@ enum class AndroidInstallPermissionCheckResult
 
 AndroidVersionCheckResult CheckAndroidServerVersion(const rdcstr &deviceID, ABI abi)
 {
-  // assume all servers are updated at the same rate. Only check first ABI's version
   rdcstr packageName = GetRenderDocPackageForABI(abi);
   RDCLOG("Checking installed version of %s on %s", packageName.c_str(), deviceID.c_str());
 
@@ -327,7 +338,7 @@ AndroidVersionCheckResult CheckAndroidServerVersion(const rdcstr &deviceID, ABI 
   // Compare the server's versionCode and versionName with the host's for compatibility
   rdcstr hostVersionCode =
       rdcstr(STRINGIZE(RENDERDOC_VERSION_MAJOR)) + rdcstr(STRINGIZE(RENDERDOC_VERSION_MINOR));
-  rdcstr hostVersionName = GitVersionHash;
+  rdcstr hostVersionName = rdcstr(GitVersionHash) + "-" + RENDERDOC_ANDROID_PACKAGE_REVISION;
 
   // False positives will hurt us, so check for explicit matches
   if((hostVersionCode == versionCode) && (hostVersionName == versionName))
@@ -533,7 +544,8 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
       RDCLOG("Failed to install APK. stdout: %s, stderr: %s",
              adbInstall.strStdout.trimmed().c_str(), adbInstall.strStderror.trimmed().c_str());
       RDCLOG("Retrying...");
-      adbExecCommand(deviceID, "install -r \"" + apk + "\"");
+      adbExecCommand(deviceID, apiVersion >= 30 ? "install -r --force-queryable \"" + apk + "\""
+                                                : "install -r \"" + apk + "\"");
 
       versionCheck = CheckAndroidServerVersion(deviceID, abi);
 
@@ -558,10 +570,13 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
       }
       else
       {
-        // otherwise something went wrong with verifying. If the install failed completely we'll
-        // return AndroidAPKInstallFailed below, otherwise return a code indicating we couldn't
-        // verify the install properly.
-        result = ResultCode::AndroidAPKVerifyFailed;
+        // An older helper may still be installed after an unsuccessful in-place upgrade.
+        // Do not silently launch it with a mismatched version or remove its data.
+        RETURN_ERROR_RESULT(ResultCode::AndroidAPKInstallFailed,
+                            "Failed to install the matching Android helper %s. %s %s",
+                            GetRenderDocPackageForABI(abi).c_str(),
+                            adbInstall.strStdout.trimmed().c_str(),
+                            adbInstall.strStderror.trimmed().c_str());
       }
     }
 
@@ -604,45 +619,76 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
   return result;
 }
 
-bool RemoveRenderDocAndroidServer(const rdcstr &deviceID)
+// Settings belong to the remote session that changed them. A replay-only connection must
+// never remove a user's existing GPU layer settings, or a newer session's configuration.
+struct CaptureSettings
 {
-  rdcarray<ABI> abis = GetSupportedABIs(deviceID);
-
-  if(abis.empty())
-    return false;
-
-  // remove the old package, if it's still there. Ignore any errors
-  adbExecCommand(deviceID, "uninstall " RENDERDOC_ANDROID_PACKAGE_BASE);
-
-  for(ABI abi : abis)
+  struct Change
   {
-    rdcstr packageName = GetRenderDocPackageForABI(abi);
+    rdcstr key, original, applied;
+  };
+  rdcarray<Change> changes;
 
-    adbExecCommand(deviceID, "uninstall " + packageName);
-
-    // Ensure uninstall succeeded
-    rdcstr adbCheck = ListPackages(deviceID, packageName).strStdout;
-
-    if(!adbCheck.empty())
-    {
-      RDCERR("Uninstall of %s failed!", packageName.c_str());
+  static bool Read(const rdcstr &device, const rdcstr &key, rdcstr &value)
+  {
+    const char *command = key.contains('.') ? "shell getprop " : "shell settings get global ";
+    Process::ProcessResult read = adbExecCommand(device, command + key, ".", true);
+    value = read.strStdout.trimmed();
+    if(read.retCode != 0 || (!key.contains('.') && value.empty()))
       return false;
-    }
+
+    // Only round-trip ordinary layer names, package names and numeric property values.
+    // Never interpolate arbitrary shell output into a later adb command.
+    for(char c : value)
+      if(!isalnum((unsigned char)c) && c != '_' && c != '.' && c != ':' && c != ',' && c != '-')
+        return false;
+    return true;
   }
 
-  return true;
-}
+  static bool Write(const rdcstr &device, const rdcstr &key, const rdcstr &value)
+  {
+    rdcstr command;
+    if(key.contains('.'))
+      command = "shell setprop " + key + " " + (value.empty() ? "''" : value);
+    else if(value == "null")
+      command = "shell settings delete global " + key;
+    else
+      command = "shell settings put global " + key + " " + value;
+    return adbExecCommand(device, command, ".", true).retCode == 0;
+  }
 
-void ResetCaptureSettings(const rdcstr &deviceID)
-{
-  Android::adbExecCommand(deviceID, "shell setprop debug.vulkan.layers :", ".", true);
-  Android::adbExecCommand(deviceID, "shell settings delete global enable_gpu_debug_layers", ".",
-                          true);
-  Android::adbExecCommand(deviceID, "shell settings delete global gpu_debug_app", ".", true);
-  Android::adbExecCommand(deviceID, "shell settings delete global gpu_debug_layer_app", ".", true);
-  Android::adbExecCommand(deviceID, "shell settings delete global gpu_debug_layers", ".", true);
-  Android::adbExecCommand(deviceID, "shell settings delete global gpu_debug_layers_gles", ".", true);
-}
+  bool Apply(const rdcstr &device, const rdcstr &key, const rdcstr &value)
+  {
+    rdcstr current;
+    if(!Read(device, key, current))
+    {
+      RDCWARN("Unable to preserve Android setting %s. Leaving it unchanged.", key.c_str());
+      return false;
+    }
+    if(current == value)
+      return true;
+    if(!Write(device, key, value))
+      return false;
+    changes.push_back({key, current, value});
+    return true;
+  }
+
+  void Restore(const rdcstr &device)
+  {
+    while(!changes.empty())
+    {
+      const Change &change = changes.back();
+      rdcstr current;
+      if(!Read(device, change.key, current))
+        RDCWARN("Couldn't read Android setting %s during cleanup.", change.key.c_str());
+      else if(current != change.applied)
+        RDCWARN("Preserving externally changed Android setting %s.", change.key.c_str());
+      else if(!Write(device, change.key, change.original))
+        RDCWARN("Couldn't restore Android setting %s.", change.key.c_str());
+      changes.pop_back();
+    }
+  }
+};
 
 rdcarray<rdcstr> EnumerateDevices()
 {
@@ -673,6 +719,7 @@ struct AndroidRemoteServer : public RemoteServer
 
   virtual ~AndroidRemoteServer() override
   {
+    ResetAndroidSettings();
     if(m_LogcatThread)
       m_LogcatThread->Finish();
   }
@@ -702,17 +749,21 @@ struct AndroidRemoteServer : public RemoteServer
     ResetAndroidSettings();
 
     // enable profiling to measure hardware counters
-    Android::adbExecCommand(m_deviceID, "shell setprop security.perf_harden 0");
+    m_ProfilingSettings.Apply(m_deviceID, "security.perf_harden", "0");
 
     LazilyStartLogcatThread();
 
-    return RemoteServer::OpenCapture(proxyid, filename, opts, progress);
+    rdcpair<ResultDetails, IReplayController *> opened =
+        RemoteServer::OpenCapture(proxyid, filename, opts, progress);
+    if(!opened.first.OK() || !opened.second)
+      m_ProfilingSettings.Restore(m_deviceID);
+    return opened;
   }
 
   virtual void CloseCapture(IReplayController *rend) override
   {
     // disable profiling
-    Android::adbExecCommand(m_deviceID, "shell setprop security.perf_harden 1");
+    m_ProfilingSettings.Restore(m_deviceID);
 
     RemoteServer::CloseCapture(rend);
   }
@@ -917,7 +968,12 @@ struct AndroidRemoteServer : public RemoteServer
                                          const CaptureOptions &opts) override;
 
 private:
-  void ResetAndroidSettings() { Android::ResetCaptureSettings(m_deviceID); }
+  Android::CaptureSettings m_CaptureSettings, m_ProfilingSettings;
+  void ResetAndroidSettings()
+  {
+    m_ProfilingSettings.Restore(m_deviceID);
+    m_CaptureSettings.Restore(m_deviceID);
+  }
   void LazilyStartLogcatThread()
   {
     if(m_LogcatThread)
@@ -1146,12 +1202,6 @@ struct AndroidController : public IDeviceProtocolHandler
         return;
       }
 
-      rdcstr packagesOutput =
-          Android::ListPackages(deviceID, RENDERDOC_ANDROID_PACKAGE_BASE).strStdout.trimmed();
-
-      rdcarray<rdcstr> packages;
-      split(packagesOutput, packages, '\n');
-
       rdcarray<Android::ABI> abis = Android::GetSupportedABIs(deviceID);
 
       RDCLOG("Starting RenderDoc server, supported ABIs:");
@@ -1171,42 +1221,44 @@ struct AndroidController : public IDeviceProtocolHandler
 
       int apiVersion = atoi(api.c_str());
 
-      // To account for awkward 64-bit only devices, sometimes need to check ABIs independently. If
-      // ARM32 is *missing completely* and ARM64 is present and on the right version, we allow that
-      // case on Android 12+ assuming it's a 64-bit only device. Since our installer should always
-      // update both packages in lockstep we don't expect 64-bit to be installed only if we could
-      // have installed 32-bit.
+      if(!Android::adbForwardPorts(dev.portbase, deviceID, 0, 0, false))
+      {
+        SET_ERROR_RESULT(result, ResultCode::NetworkIOFailed,
+                         "Failed to forward Android server and target ports for %s",
+                         deviceID.c_str());
+        return;
+      }
 
-      // the installed version is OK if...
-      bool installedOK =
-          // ...we have exactly the right number of packages installed and the best ABI is on the
-          // right version. This covers normal 64-bit devices and also covers the 32-bit only case
-          // trivially.
-          (packages.size() == abis.size() &&
-           Android::CheckAndroidServerVersion(deviceID, abis.back()) ==
-               Android::AndroidVersionCheckResult::Correct)
-          // OR
-          ||
-          // ...we're a 64-bit capable device on Android 12+ and only 64-bit is installed and up
-          // to date, 32-bit is not installed at all
-          (abis.contains(Android::ABI::arm64_v8a) && apiVersion >= 31 &&
-           Android::CheckAndroidServerVersion(deviceID, Android::ABI::arm64_v8a) ==
-               Android::AndroidVersionCheckResult::Correct &&
-           Android::CheckAndroidServerVersion(deviceID, Android::ABI::armeabi_v7a) ==
-               Android::AndroidVersionCheckResult::NotInstalled);
+      bool installedOK = true;
+      for(Android::ABI abi : abis)
+      {
+        if(Android::CheckAndroidServerVersion(deviceID, abi) !=
+           Android::AndroidVersionCheckResult::Correct)
+          installedOK = false;
+      }
+
+      // A passive protocol handshake doesn't claim the server. Reuse it on reconnect:
+      // starting Loader again would background the running game and suspend presentation.
+      const rdcstr package = GetRenderDocPackageForABI(abis.back());
+      const ResultDetails existing = RENDERDOC_CheckRemoteServerConnection(URL);
+      if(existing.code == ResultCode::NetworkRemoteBusy)
+      {
+        result = ResultCode::NetworkRemoteBusy;
+        return;
+      }
+      if(installedOK && existing.OK())
+      {
+        Process::ProcessResult process = Android::adbExecCommand(deviceID, "shell pidof " + package);
+        if(process.retCode == 0 && atoi(process.strStdout.c_str()) > 0)
+        {
+          RDCLOG("Reusing active Android helper %s", package.c_str());
+          return;
+        }
+      }
 
       if(!installedOK)
       {
-        // if there was any existing package, remove it
-        if(!packages.empty())
-        {
-          if(Android::RemoveRenderDocAndroidServer(deviceID))
-            RDCLOG("Uninstall of old server succeeded");
-          else
-            RDCERR("Uninstall of old server failed");
-        }
-
-        // If server is not detected or has been removed due to incompatibility, install it
+        // InstallAPK uses an in-place update. Preserve helper data and storage consent.
         result = Android::InstallRenderDocServer(deviceID);
         if(result != ResultCode::Succeeded && result != ResultCode::AndroidGrantPermissionsFailed &&
            result != ResultCode::AndroidAPKVerifyFailed)
@@ -1231,9 +1283,6 @@ struct AndroidController : public IDeviceProtocolHandler
                                                 " android.permission.MANAGE_EXTERNAL_STORAGE");
       }
 
-      Android::adbForwardPorts(dev.portbase, deviceID, 0, 0, false);
-      Android::ResetCaptureSettings(deviceID);
-
       // make Oculus' on device vulkan validation layer available for load
       Android::adbExecCommand(
           deviceID,
@@ -1241,8 +1290,6 @@ struct AndroidController : public IDeviceProtocolHandler
       Android::adbExecCommand(
           deviceID,
           "shell setprop debug.oculus.usepackagedvvl." RENDERDOC_ANDROID_PACKAGE_BASE ".arm64 1");
-
-      rdcstr package = GetRenderDocPackageForABI(abis.back());
 
       rdcstr folderName = Android::GetFolderName(deviceID);
 
@@ -1254,12 +1301,49 @@ struct AndroidController : public IDeviceProtocolHandler
       // launch the last ABI, as the 64-bit version where possible, or 32-bit version where not.
       // Captures are portable across bitness and in some cases a 64-bit capture can't replay on a
       // 32-bit remote server.
-      Android::adbExecCommand(
+      Process::ProcessResult launch = Android::adbExecCommand(
           deviceID, "shell am start -n " + package + "/.Loader -e breadultracmd remoteserver");
-    });
 
-    // allow the package to start and begin listening before we return
-    Threading::Sleep(8000);
+      if(launch.retCode != 0 || launch.strStdout.contains("Error:") ||
+         launch.strStderror.contains("Error:"))
+      {
+        SET_ERROR_RESULT(result, ResultCode::NetworkIOFailed,
+                         "Android helper %s failed to start. %s %s", package.c_str(),
+                         launch.strStdout.trimmed().c_str(), launch.strStderror.trimmed().c_str());
+        return;
+      }
+
+      PerformanceTimer timer;
+      while(timer.GetMilliseconds() < 8000.0)
+      {
+        const ResultDetails probe = RENDERDOC_CheckRemoteServerConnection(URL);
+        if(probe.OK())
+          return;
+        if(probe.code == ResultCode::NetworkRemoteBusy ||
+           probe.code == ResultCode::NetworkVersionMismatch)
+        {
+          result = probe.code;
+          return;
+        }
+        Threading::Sleep(200);
+      }
+
+      if(apiVersion >= 30)
+      {
+        Process::ProcessResult permission = Android::adbExecCommand(
+            deviceID, "shell cmd appops get --uid " + package + " MANAGE_EXTERNAL_STORAGE");
+        if(permission.retCode == 0 && !permission.strStdout.contains("allow"))
+        {
+          SET_ERROR_RESULT(result, ResultCode::AndroidGrantPermissionsFailed,
+                           "Android storage access pending for %s", package.c_str());
+          return;
+        }
+      }
+
+      SET_ERROR_RESULT(result, ResultCode::NetworkIOFailed,
+                       "Android helper %s did not complete the remote server handshake on %s",
+                       package.c_str(), deviceID.c_str());
+    });
 
     return result;
   }
@@ -1332,8 +1416,7 @@ struct AndroidController : public IDeviceProtocolHandler
 
 void AndroidRemoteServer::ShutdownConnection()
 {
-  rdcstr deviceID = m_deviceID;
-  AndroidController::m_Inst.AsyncInvoke([deviceID]() { Android::ResetCaptureSettings(deviceID); });
+  ResetAndroidSettings();
   RemoteServer::ShutdownConnection();
 }
 
@@ -1352,7 +1435,11 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
     ResultDetails ok;
     ok.code = ResultCode::Succeeded;
     while(ok.OK() && Atomic::CmpExch32(&done, 0, 0) == 0)
+    {
       ok = Ping();
+      for(int i = 0; i < 20 && Atomic::CmpExch32(&done, 0, 0) == 0; i++)
+        Threading::Sleep(50);
+    }
   });
 
   RDResult result;
@@ -1382,7 +1469,8 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
     Android::adbExecCommand(m_deviceID, StringFormat::Fmt("forward --remove tcp:%i", jdwpPort));
     // force stop the package if it was running before
     Android::adbExecCommand(m_deviceID, "shell am force-stop " + processName);
-    Android::adbExecCommand(m_deviceID, "shell setprop debug.vulkan.layers :", ".", true);
+    m_CaptureSettings.Restore(m_deviceID);
+    m_CaptureSettings.Apply(m_deviceID, "debug.vulkan.layers", ":");
 
     bool hookWithJDWP = true;
 
@@ -1419,17 +1507,14 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       }
 
       rdcstr layerPackage = GetRenderDocPackageForABI(abi);
-      Android::adbExecCommand(m_deviceID, "shell settings put global enable_gpu_debug_layers 1");
-      Android::adbExecCommand(m_deviceID, "shell settings put global gpu_debug_app " + packageName);
-      Android::adbExecCommand(m_deviceID,
-                              "shell settings put global gpu_debug_layer_app " + layerPackage);
-      Android::adbExecCommand(
-          m_deviceID, "shell settings put global gpu_debug_layers " RENDERDOC_VULKAN_LAYER_NAME);
-      Android::adbExecCommand(
-          m_deviceID, "shell settings put global gpu_debug_layers_gles " RENDERDOC_ANDROID_LIBRARY);
+      m_CaptureSettings.Apply(m_deviceID, "enable_gpu_debug_layers", "1");
+      m_CaptureSettings.Apply(m_deviceID, "gpu_debug_app", packageName);
+      m_CaptureSettings.Apply(m_deviceID, "gpu_debug_layer_app", layerPackage);
+      m_CaptureSettings.Apply(m_deviceID, "gpu_debug_layers", RENDERDOC_VULKAN_LAYER_NAME);
+      m_CaptureSettings.Apply(m_deviceID, "gpu_debug_layers_gles", RENDERDOC_ANDROID_LIBRARY);
 
       // don't ignore the layers by default, only if we encounter an error
-      Android::adbExecCommand(m_deviceID, "shell setprop debug.rdoc.IGNORE_LAYERS 0");
+      m_CaptureSettings.Apply(m_deviceID, "debug.rdoc.IGNORE_LAYERS", "0");
 
       Process::ProcessResult check =
           Android::adbExecCommand(m_deviceID, "shell settings list global");
@@ -1471,7 +1556,7 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
 
         // need to tell the hooks to ignore the fact that layers are present because they're not
         // working.
-        Android::adbExecCommand(m_deviceID, "shell setprop debug.rdoc.IGNORE_LAYERS 1");
+        m_CaptureSettings.Apply(m_deviceID, "debug.rdoc.IGNORE_LAYERS", "1");
       }
     }
 
@@ -1480,14 +1565,13 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       RDCLOG("Using pre-Android 10 Vulkan layering and JDWP injection");
 
       // enable the vulkan layer (will only be used by vulkan programs)
-      Android::adbExecCommand(m_deviceID,
-                              "shell setprop debug.vulkan.layers " RENDERDOC_VULKAN_LAYER_NAME);
+      m_CaptureSettings.Apply(m_deviceID, "debug.vulkan.layers", RENDERDOC_VULKAN_LAYER_NAME);
     }
 
     rdcstr folderName = Android::GetFolderName(m_deviceID);
 
     // if in VR mode, enable frame delimiter markers
-    Android::adbExecCommand(m_deviceID, "shell setprop debug.vr.profiler 1");
+    m_CaptureSettings.Apply(m_deviceID, "debug.vr.profiler", "1");
 
     // create the data directory we will use for storing, in case the application doesn't
     // NOTE: if processName != packageName, process may not be able to write to this directory
@@ -1501,9 +1585,7 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
         m_deviceID, "shell mkdir -p /sdcard/Android/" + folderName + processName + "/files");
     // set our property with the capture options encoded, to be picked up by the library on the
     // device
-    Android::adbExecCommand(m_deviceID,
-                            StringFormat::Fmt("shell setprop debug.rdoc.RENDERDOC_CAPOPTS %s",
-                                              opts.EncodeAsString().c_str()));
+    m_CaptureSettings.Apply(m_deviceID, "debug.rdoc.RENDERDOC_CAPOPTS", opts.EncodeAsString());
 
     // try to push our settings file into the appdata folder
     Android::adbExecCommand(m_deviceID, "push \"" + FileIO::GetAppFolderFilename("breadultra.conf") +
@@ -1591,7 +1673,13 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       return;
     }
 
-    Android::adbForwardPorts(m_portbase, m_deviceID, jdwpPort, pid, false);
+    if(!Android::adbForwardPorts(m_portbase, m_deviceID, jdwpPort, pid, false))
+    {
+      SET_ERROR_RESULT(result, ResultCode::NetworkIOFailed,
+                       "Failed to forward Android target ports for %s", m_deviceID.c_str());
+      ident = 0;
+      return;
+    }
 
     // sleep a little to let the ports initialise
     Threading::Sleep(500);
@@ -1663,6 +1751,9 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
 
   Threading::JoinThread(pingThread);
   Threading::CloseThread(pingThread);
+
+  if(result != ResultCode::Succeeded)
+    m_CaptureSettings.Restore(m_deviceID);
 
   ExecuteResult ret = {};
 

@@ -17870,6 +17870,21 @@ Close the capture or save to another location.</source>
 <context>
     <name>MainWindow</name>
     <message>
+        <location filename="../Windows/MainWindow.cpp" line="+177"/>
+        <source>Frame comparison and profiling...</source>
+        <translation>帧对比与性能分析...</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Frame comparison</source>
+        <translation>帧对比</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Could not start %1.</source>
+        <translation>无法启动 %1。</translation>
+    </message>
+    <message>
         <location filename="../Windows/MainWindow.ui"/>
         <source>QRenderDoc</source>
         <translation>QRenderDoc</translation>
@@ -18201,7 +18216,7 @@ Close the capture or save to another location.</source>
     </message>
     <message>
         <location/>
-        <location filename="../Windows/MainWindow.cpp" line="+721"/>
+        <location filename="../Windows/MainWindow.cpp" line="+553"/>
         <source>Open Capture with Options</source>
         <translation>使用选项打开捕获</translation>
     </message>
@@ -24588,7 +24603,7 @@ The project folder and every local file will remain on disk.</source>
     </message>
     <message>
         <location line="+3"/>
-        <location filename="../Windows/MainWindow.cpp" line="-4668"/>
+        <location filename="../Windows/MainWindow.cpp" line="-4682"/>
         <source>Frame Rendering Flow</source>
         <translation>帧渲染流程图</translation>
     </message>
@@ -31132,7 +31147,7 @@ If these parameters are incorrect - e.g. you are using an orthographic projectio
     </message>
     <message>
         <location/>
-        <location filename="../Windows/Dialogs/UpdateDialog.cpp" line="+538"/>
+        <location filename="../Windows/Dialogs/UpdateDialog.cpp" line="+534"/>
         <source>Close</source>
         <translation>关闭</translation>
     </message>
@@ -31199,7 +31214,7 @@ If these parameters are incorrect - e.g. you are using an orthographic projectio
         <translation>下载并安装此更新？BreadUltra 将在下载后关闭并重启。请先保存正在进行的工作。</translation>
     </message>
     <message>
-        <location line="+58"/>
+        <location line="+59"/>
         <source>Installing BreadUltra update</source>
         <translation>正在安装 BreadUltra 更新</translation>
     </message>
@@ -31259,7 +31274,7 @@ If these parameters are incorrect - e.g. you are using an orthographic projectio
         <translation>更新未能完成。详情请查看安装日志 %1。</translation>
     </message>
     <message>
-        <location line="-159"/>
+        <location line="-160"/>
         <location line="+108"/>
         <source>Downloading update...</source>
         <translation>正在下载更新...</translation>

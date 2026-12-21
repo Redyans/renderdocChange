@@ -40,8 +40,10 @@
 #include <QMetaObject>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSet>
 #include <QTimer>
+#include <algorithm>
 #include <memory>
 #include "Code/BreadVersion.h"
 #include "Code/Resources.h"
@@ -1289,6 +1291,37 @@ QString CaptureContext::CurrentLoadStatusText() const
   return tr("Loading capture...");
 }
 
+static void AppendCaptureActions(const rdcarray<ActionDescription> &actions,
+                                 rdcarray<const ActionDescription *> &index)
+{
+  for(const ActionDescription &action : actions)
+  {
+    index.push_back(&action);
+    if(!action.children.empty())
+      AppendCaptureActions(action.children, index);
+  }
+}
+
+const ActionDescription *CaptureContext::GetAction(uint32_t eventId)
+{
+  // A scripting client can replace the action tree with AddFakeMarkers after initial load.
+  // Never follow pointers from the previous tree in that case.
+  if(m_Actions->data() != m_IndexedRoots || m_ActionIndex.empty())
+    return GetAction(*m_Actions, eventId);
+
+  const auto it = std::lower_bound(m_ActionIndex.begin(), m_ActionIndex.end(), eventId,
+                                   [](const ActionDescription *action, uint32_t eid) {
+                                     return action->eventId < eid;
+                                   });
+  if(it == m_ActionIndex.end() || (*it)->eventId != eventId)
+    return NULL;
+
+  // Preserve the original child-first tie break for malformed captures with duplicate EIDs.
+  if(it + 1 != m_ActionIndex.end() && (*(it + 1))->eventId == eventId)
+    return GetAction(*m_Actions, eventId);
+  return *it;
+}
+
 void CaptureContext::LoadCaptureThreaded(const QString &captureFile, const ReplayOptions &opts,
                                          const QString &origFilename, bool temporary, bool local,
                                          bool showErrorDialog)
@@ -1354,6 +1387,16 @@ void CaptureContext::LoadCaptureThreaded(const QString &captureFile, const Repla
     SetLoadCaptureStage(LoadCaptureStage::BuildingActionList);
 
     m_Actions = &r->GetRootActions();
+    m_IndexedRoots = m_Actions->data();
+    m_ActionIndex.clear();
+    m_ActionIndex.reserve(m_Actions->size());
+    AppendCaptureActions(*m_Actions, m_ActionIndex);
+    // Captured actions are normally already ordered. Synthetic pass markers can have high EIDs.
+    const auto byEvent = [](const ActionDescription *a, const ActionDescription *b) {
+      return a->eventId < b->eventId;
+    };
+    if(!std::is_sorted(m_ActionIndex.begin(), m_ActionIndex.end(), byEvent))
+      std::sort(m_ActionIndex.begin(), m_ActionIndex.end(), byEvent);
 
     m_FirstAction = &m_Actions->at(0);
     while(!m_FirstAction->children.empty())
@@ -1535,8 +1578,13 @@ void CaptureContext::CacheResources()
 
   m_Resources.clear();
 
+  // The initial sort runs before loading user aliases. Compare stored names directly instead of
+  // allocating two string copies and probing the alias map for every comparison.
+  const bool haveAliases = !m_CustomNames.isEmpty();
   std::sort(m_ResourceList.begin(), m_ResourceList.end(),
-            [this](const ResourceDescription &a, const ResourceDescription &b) {
+            [this, haveAliases](const ResourceDescription &a, const ResourceDescription &b) {
+              if(!haveAliases)
+                return a.name < b.name;
               return GetResourceNameUnsuffixed(&a) < GetResourceNameUnsuffixed(&b);
             });
 
@@ -1825,12 +1873,15 @@ void CaptureContext::CloseCapture()
 
   m_APIProps = APIProperties();
   m_FrameInfo = FrameDescription();
+  // rdcarray::clear() keeps capacity. Do not retain the largest capture's storage between files.
   m_Buffers.clear();
-  m_BufferList.clear();
+  m_BufferList = rdcarray<BufferDescription>();
   m_Textures.clear();
-  m_TextureList.clear();
+  m_TextureList = rdcarray<TextureDescription>();
+  m_DescriptorStores.clear();
+  m_DescriptorStoreList = rdcarray<DescriptorStoreDescription>();
   m_Resources.clear();
-  m_ResourceList.clear();
+  m_ResourceList = rdcarray<ResourceDescription>();
   m_OrigToReplacedResources.clear();
   m_ReplacedToOrigResources.clear();
   m_CBufferDebugDisplay.Clear();
@@ -1840,13 +1891,15 @@ void CaptureContext::CloseCapture()
   m_Notes.clear();
 
   m_Actions = &m_EmptyActions;
+  m_IndexedRoots = NULL;
+  m_ActionIndex = rdcarray<const ActionDescription *>();
   m_FirstAction = m_LastAction = NULL;
 
   PublishPipelineState({});
 
   m_StructuredFile = &m_DummySDFile;
 
-  m_DebugMessages.clear();
+  m_DebugMessages = rdcarray<DebugMessage>();
   m_UnreadMessageCount = 0;
 
   m_CaptureLoaded = false;
@@ -2020,8 +2073,12 @@ void CaptureContext::SetEventID(const rdcarray<ICaptureViewer *> &exclude, uint3
     if(m_TimelineBar)
       m_TimelineBar->CancelReplayNavigation();
   });
-  std::atomic<bool> done = {false};
-  std::shared_ptr<const PublishedPipelineState> pipeline;
+  struct SelectionResult
+  {
+    QSemaphore done;
+    std::shared_ptr<const PublishedPipelineState> pipeline;
+  };
+  const std::shared_ptr<SelectionResult> result = std::make_shared<SelectionResult>();
 
   // Only a real selected/effective EID transition is user-context activity.
   // Forced refreshes intentionally replay the same EID after internal viewer,
@@ -2033,35 +2090,54 @@ void CaptureContext::SetEventID(const rdcarray<ICaptureViewer *> &exclude, uint3
                     // i18n-ignore: internal replay callback tag, never shown to the user.
                     : lit("replayRefreshEvent");
 
-  m_Replay.AsyncInvoke(
-      tag, [this, selectedEventID, eventId, force, &done, &pipeline](IReplayController *r) {
-        r->SetSelectedEventID(selectedEventID);
-        r->SetFrameEvent(eventId, force);
-        pipeline = std::make_shared<PublishedPipelineState>(r);
-
-        done.store(true, std::memory_order_release);
-      });
+  // A tagged callback can be discarded before it runs. Its last copy must wake the waiter in
+  // that case too, without publishing any pipeline for the cancelled request.
+  struct SelectionRequest
+  {
+    explicit SelectionRequest(const std::shared_ptr<SelectionResult> &r) : result(r) {}
+    ~SelectionRequest()
+    {
+      if(result)
+        result->done.release();
+    }
+    std::shared_ptr<SelectionResult> result;
+  };
+  {
+    const std::shared_ptr<SelectionRequest> request = std::make_shared<SelectionRequest>(result);
+    m_Replay.AsyncInvoke(tag, [selectedEventID, eventId, force, request](IReplayController *r) {
+      r->SetSelectedEventID(selectedEventID);
+      r->SetFrameEvent(eventId, force);
+      request->result->pipeline = std::make_shared<PublishedPipelineState>(r);
+      request->result->done.release();
+      request->result.reset();
+    });
+  }
 
   // wait a short while before displaying the progress dialog (which won't show if we're already
   // done by the time we reach it).
   // Keep waiting if the current tag is a set event, we don't want to be popping up progress bars
   // when the user is browsing the frame if it's going slow. If that's the case we'll just block the
   // UI thread. Instead only pop up the progress bar if some other large task is blocking.
-  for(int i = 0; !done.load(std::memory_order_acquire) &&
-                 (i < 100 || m_Replay.GetCurrentProcessingTag().isEmpty() ||
-                  m_Replay.GetCurrentProcessingTag() == tag);
-      i++)
-    QThread::msleep(5);
+  // Wake as soon as the replay thread publishes the result, even for a sub-millisecond selection.
+  while(!result->done.tryAcquire(1, 500))
+  {
+    const QString current = m_Replay.GetCurrentProcessingTag();
+    if(!current.isEmpty() && current != tag)
+    {
+      ShowProgressDialog(m_MainWindow->Widget(), tr("Please wait, working..."),
+                         [result]() { return result->done.available() > 0; });
+      if(!result->done.tryAcquire())
+        return;
+      break;
+    }
+  }
 
-  ShowProgressDialog(m_MainWindow->Widget(), tr("Please wait, working..."),
-                     [&done]() { return done.load(std::memory_order_acquire); });
-
-  if(epoch != m_ScrubEpoch.load() || !IsCaptureLoaded())
+  if(!result->pipeline || epoch != m_ScrubEpoch.load() || !IsCaptureLoaded())
     return;
 
   m_SelectedEventID = selectedEventID;
   m_EventID = eventId;
-  PublishPipelineState(std::move(pipeline));
+  PublishPipelineState(std::move(result->pipeline));
 
   bool updateSelectedEvent = force || prevSelectedEventID != selectedEventID;
   bool updateEvent = force || prevEventID != eventId;

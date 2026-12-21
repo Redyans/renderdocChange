@@ -2682,6 +2682,7 @@ void WrappedOpenGL::glNamedRenderbufferStorageEXT(GLuint renderbuffer, GLenum in
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(rb);
     m_Textures[rb].width = width;
     m_Textures[rb].height = height;
     m_Textures[rb].depth = 1;
@@ -2717,6 +2718,7 @@ void WrappedOpenGL::glRenderbufferStorage(GLenum target, GLenum internalformat, 
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(rb);
     m_Textures[rb].width = width;
     m_Textures[rb].height = height;
     m_Textures[rb].depth = 1;
@@ -2913,6 +2915,7 @@ void WrappedOpenGL::glNamedRenderbufferStorageMultisampleEXT(GLuint renderbuffer
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(rb);
     m_Textures[rb].width = width;
     m_Textures[rb].height = height;
     m_Textures[rb].depth = 1;
@@ -2950,6 +2953,7 @@ void WrappedOpenGL::glRenderbufferStorageMultisample(GLenum target, GLsizei samp
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(rb);
     m_Textures[rb].width = width;
     m_Textures[rb].height = height;
     m_Textures[rb].depth = 1;
@@ -3154,6 +3158,7 @@ void WrappedOpenGL::glRenderbufferStorageMultisampleEXT(GLenum target, GLsizei s
   }
 
   {
+    GetResourceManager()->ForgetEGLImage(rb);
     m_Textures[rb].width = width;
     m_Textures[rb].height = height;
     m_Textures[rb].depth = 1;

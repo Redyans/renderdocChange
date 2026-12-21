@@ -132,7 +132,17 @@ rdcarray<ABI> GetSupportedABIs(const rdcstr &deviceID)
   // typically 32-bit.
   switch(GetABI(adbAbi))
   {
-    case ABI::arm64_v8a: return {ABI::armeabi_v7a, ABI::arm64_v8a};
+    case ABI::arm64_v8a:
+    {
+      // A 64-bit primary ABI doesn't imply a 32-bit userspace. Keep the legacy
+      // fallback only when the device doesn't publish its supported ABI list.
+      Process::ProcessResult supported =
+          adbExecCommand(deviceID, "shell getprop ro.product.cpu.abilist");
+      if(supported.retCode == 0 && supported.strStdout.contains("arm64-v8a") &&
+         !supported.strStdout.contains("armeabi-v7a"))
+        return {ABI::arm64_v8a};
+      return {ABI::armeabi_v7a, ABI::arm64_v8a};
+    }
     case ABI::armeabi_v7a: return {ABI::armeabi_v7a};
     case ABI::x86_64: return {ABI::x86, ABI::x86_64};
     case ABI::x86: return {ABI::x86};

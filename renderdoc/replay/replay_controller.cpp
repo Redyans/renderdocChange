@@ -1633,7 +1633,8 @@ void ReplayController::AddFakeMarkers()
       maxOutCount = RDCMAX(maxOutCount, outCount);
     }
 
-    ActionDescription mark;
+    ret.emplace_back();
+    ActionDescription &mark = ret.back();
 
     mark.eventId = newEventId++;
     mark.actionId = newActionId++;
@@ -1675,11 +1676,13 @@ void ReplayController::AddFakeMarkers()
     // first event. This is effectively what would be the case if there was a real marker here.
     m_EventRemap[mark.eventId] = mark.children[0].events[0].eventId - 1;
 
-    ret.push_back(mark);
-
     start = i;
     refaction = i;
   }
+
+  // No synthetic pass was added. Leave existing action pointers and navigation links intact.
+  if(start == ret.count())
+    return;
 
   if(start < actions.count())
   {
@@ -1687,7 +1690,7 @@ void ReplayController::AddFakeMarkers()
       ret.push_back(actions[j]);
   }
 
-  m_FrameRecord.actionList = ret;
+  m_FrameRecord.actionList.swap(ret);
 
   // re-configure the previous/next pointeres
   m_Actions.clear();
@@ -3810,6 +3813,57 @@ RDResult ReplayController::SetDevice(IReplayDriver *device)
   return ResultCode::InternalError;
 }
 
+static void ValidateFrameEvents(const rdcarray<ActionDescription> &roots, size_t actionTableSize)
+{
+  // The action table already spans all valid API EIDs. Keep one bit per EID and only allocate
+  // hash nodes for malformed events beyond it. Never size this scratch buffer from an API event.
+  rdcarray<uint64_t> seen;
+  seen.resize(actionTableSize / 64 + 1);
+  std::unordered_set<uint32_t> overflow;
+  uint32_t maxEventId = 0;
+
+  // Copying an ActionDescription also copies every descendant and API event. Borrow the immutable
+  // nodes instead and release the worklist and bitmap before planning replay checkpoints.
+  rdcarray<const ActionDescription *> pending;
+  pending.reserve(roots.size());
+  for(const ActionDescription &root : roots)
+    pending.push_back(&root);
+  while(!pending.empty())
+  {
+    const ActionDescription &action = *pending.back();
+    pending.pop_back();
+    maxEventId = RDCMAX(maxEventId, action.eventId);
+    for(const APIEvent &event : action.events)
+    {
+      const uint32_t eid = event.eventId;
+      maxEventId = RDCMAX(maxEventId, eid);
+      bool duplicate;
+      if(eid < actionTableSize)
+      {
+        const uint64_t bit = 1ULL << (eid % 64);
+        duplicate = (seen[eid / 64] & bit) != 0;
+        seen[eid / 64] |= bit;
+      }
+      else
+      {
+        duplicate = !overflow.insert(eid).second;
+      }
+      if(duplicate)
+        RDCERR("Duplicated EventId: %u", eid);
+    }
+    for(const ActionDescription &child : action.children)
+      pending.push_back(&child);
+  }
+
+  for(uint64_t eid = 1; eid <= maxEventId; ++eid)
+  {
+    const bool found = eid < actionTableSize ? (seen[size_t(eid / 64)] & (1ULL << (eid % 64))) != 0
+                                             : overflow.count(uint32_t(eid)) != 0;
+    if(!found)
+      RDCERR("Missing EventId: %u Max: %u", uint32_t(eid), maxEventId);
+  }
+}
+
 RDResult ReplayController::PostCreateInit(IReplayDriver *device, RDCFile *rdc)
 {
   CHECK_REPLAY_THREAD();
@@ -3858,33 +3912,9 @@ RDResult ReplayController::PostCreateInit(IReplayDriver *device, RDCFile *rdc)
   if(m_FrameRecord.actionList.empty())
     return ResultCode::APIReplayFailed;
 
-  std::unordered_set<uint32_t> knownEventIds;
-  uint32_t maxEventId = 0;
-
-  rdcarray<ActionDescription> actions(m_FrameRecord.actionList);
-  while(!actions.empty())
-  {
-    const ActionDescription action = actions.back();
-    actions.pop_back();
-    maxEventId = RDCMAX(maxEventId, action.eventId);
-    for(const APIEvent &event : action.events)
-    {
-      uint32_t eid = event.eventId;
-      maxEventId = RDCMAX(maxEventId, eid);
-      if(knownEventIds.count(eid) > 0)
-        RDCERR("Duplicated EventId: %d", eid);
-      knownEventIds.insert(eid);
-    }
-    actions.append(action.children);
-  }
-  for(uint32_t eid = 1; eid <= maxEventId; ++eid)
-  {
-    if(knownEventIds.count(eid) == 0)
-      RDCERR("Missing EventId: %d Max: %d", eid, maxEventId);
-  }
-
   m_Actions.clear();
   SetupActionPointers(m_Actions, m_FrameRecord.actionList);
+  ValidateFrameEvents(m_FrameRecord.actionList, m_Actions.size());
 
   if(rdc)
     for(int section = 0; section < rdc->NumSections(); section++)

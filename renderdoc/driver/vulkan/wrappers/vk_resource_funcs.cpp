@@ -242,7 +242,7 @@ bool WrappedVulkan::CheckMemoryRequirements(const char *resourceName, ResourceId
   {
     VkDeviceSize align = mrq.alignment;
 
-    if((memoryOffset % origMrq.alignment) != 0)
+    if(origMrq.alignment && (memoryOffset % origMrq.alignment) != 0)
     {
       origInvalid = true;
 
@@ -326,10 +326,21 @@ bool WrappedVulkan::Serialise_vkAllocateMemory(SerialiserType &ser, VkDevice dev
           //
           // instead we do the more dangerous thing of adjusting the allocation size to match the
           // image's memory requirements and keep the dedicated allocation.
-          if(AccelerationStructures() || DescriptorBuffers())
+          // A dedicated AHB export has no explicit allocation size. On replay it becomes
+          // an ordinary dedicated image and must be sized from the replay device.
+          if(AllocateInfo.allocationSize == 0)
+          {
             patched.allocationSize = mrq.size;
+            AllocateInfo.allocationSize = mrq.size;
+          }
+          else if(AccelerationStructures() || DescriptorBuffers())
+          {
+            patched.allocationSize = mrq.size;
+          }
           else
+          {
             RemoveNextStruct(&patched, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
+          }
         }
       }
     }
@@ -509,6 +520,16 @@ VkResult WrappedVulkan::vkAllocateMemory(VkDevice device, const VkMemoryAllocate
 {
   VkMemoryAllocateInfo info = *pAllocateInfo;
 
+  // The AHB owns the allocation. Imports must match its exact size, while dedicated
+  // exports use size zero. Neither may be padded to fit an unrelated transfer buffer.
+  const VkExportMemoryAllocateInfo *exportInfo = (const VkExportMemoryAllocateInfo *)FindNextStruct(
+      pAllocateInfo, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
+  const bool androidBuffer =
+      FindNextStruct(pAllocateInfo, VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID) ||
+      (exportInfo && (exportInfo->handleTypes &
+                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID));
+
+  if(!androidBuffer)
   {
     // we need to be able to allocate a buffer that covers the whole memory range. However
     // if the memory is e.g. 100 bytes (arbitrary example) and buffers have memory requirements
@@ -537,7 +558,7 @@ VkResult WrappedVulkan::vkAllocateMemory(VkDevice device, const VkMemoryAllocate
     }
 
     // since this is very short lived, it's not wrapped
-    VkBuffer buf;
+    VkBuffer buf = VK_NULL_HANDLE;
 
     VkResult vkr = ObjDisp(device)->CreateBuffer(Unwrap(device), &bufInfo, NULL, &buf);
     CHECK_VKR(this, vkr);
@@ -577,7 +598,7 @@ VkResult WrappedVulkan::vkAllocateMemory(VkDevice device, const VkMemoryAllocate
   // means that when RT is enabled ALL MEMORY IN THE ENTIRE PROGRAM must be marked as BDA just in
   // case.
   bool forceBDA = false;
-  if(IsCaptureMode(m_State) && (AccelerationStructures() || DescriptorBuffers()))
+  if(!androidBuffer && IsCaptureMode(m_State) && (AccelerationStructures() || DescriptorBuffers()))
   {
     // force BDA flag when creating, by adding the struct if needed
     forceBDA = true;
@@ -602,7 +623,8 @@ VkResult WrappedVulkan::vkAllocateMemory(VkDevice device, const VkMemoryAllocate
   if(IsCaptureMode(m_State) && memFlags && (memFlags->flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT))
     memFlags->flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
 
-  // remove dedicated memory struct if it is not allowed
+  // AHB images require a dedicated allocation referring to the actual image.
+  if(!androidBuffer)
   {
     const VkMemoryDedicatedAllocateInfo *dedicated =
         (const VkMemoryDedicatedAllocateInfo *)FindNextStruct(
@@ -703,7 +725,7 @@ VkResult WrappedVulkan::vkAllocateMemory(VkDevice device, const VkMemoryAllocate
     {
       wholeMemBuf = dedicatedNV->buffer;
     }
-    else
+    else if(!androidBuffer)
     {
       ret = ObjDisp(device)->CreateBuffer(Unwrap(device), &bufInfo, NULL, &wholeMemBuf);
       RDCASSERTEQUAL(ret, VK_SUCCESS);
@@ -1859,7 +1881,14 @@ bool WrappedVulkan::Serialise_vkBindImageMemory(SerialiserType &ser, VkDevice de
     if(!ok)
       return false;
 
-    ObjDisp(device)->BindImageMemory(Unwrap(device), Unwrap(image), Unwrap(memory), memoryOffset);
+    VkResult ret = ObjDisp(device)->BindImageMemory(Unwrap(device), Unwrap(image), Unwrap(memory),
+                                                    memoryOffset);
+    if(ret != VK_SUCCESS)
+    {
+      SET_ERROR_RESULT(m_FailedReplayResult, ResultCode::APIReplayFailed,
+                       "Failed to bind image memory on replay: %s", ToStr(ret).c_str());
+      return false;
+    }
 
     {
       LockedImageStateRef state = FindImageState(GetResID(image));
@@ -1932,6 +1961,9 @@ VkResult WrappedVulkan::vkBindImageMemory(VkDevice device, VkImage image, VkDevi
                                                              Unwrap(mem), memOffset));
 
   CHECK_VKR(this, ret);
+
+  if(ret != VK_SUCCESS)
+    return ret;
 
   if(IsCaptureMode(m_State))
   {
@@ -2509,6 +2541,15 @@ VkResult WrappedVulkan::vkCreateBufferView(VkDevice device, const VkBufferViewCr
   return ret;
 }
 
+static bool IsAndroidHardwareBufferImage(const VkImageCreateInfo *info)
+{
+  const VkExternalMemoryImageCreateInfo *external =
+      (const VkExternalMemoryImageCreateInfo *)FindNextStruct(
+          info, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+  return external && (external->handleTypes &
+                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID);
+}
+
 template <typename SerialiserType>
 bool WrappedVulkan::Serialise_vkCreateImage(SerialiserType &ser, VkDevice device,
                                             const VkImageCreateInfo *pCreateInfo,
@@ -2516,7 +2557,8 @@ bool WrappedVulkan::Serialise_vkCreateImage(SerialiserType &ser, VkDevice device
 {
   VkMemoryRequirements memoryRequirements = {};
 
-  if(ser.IsWriting())
+  // AHB image requirements are undefined until a successful bind. This field is informational.
+  if(ser.IsWriting() && !IsAndroidHardwareBufferImage(pCreateInfo))
   {
     ObjDisp(device)->GetImageMemoryRequirements(Unwrap(device), Unwrap(*pImage), &memoryRequirements);
   }
@@ -2532,6 +2574,14 @@ bool WrappedVulkan::Serialise_vkCreateImage(SerialiserType &ser, VkDevice device
 
   if(IsReplayingAndReading())
   {
+    if(CreateInfo.format == VK_FORMAT_UNDEFINED)
+    {
+      SET_ERROR_RESULT(
+          m_FailedReplayResult, ResultCode::APIHardwareUnsupported,
+          "Cannot reconstruct an opaque Android external image without its hardware buffer.");
+      return false;
+    }
+
     VkImage img = VK_NULL_HANDLE;
 
     VkImageUsageFlags2KHR origusage = GetImageUsageFlags(&CreateInfo);
@@ -2891,8 +2941,18 @@ VkResult WrappedVulkan::vkCreateImage(VkDevice device, const VkImageCreateInfo *
 {
   VkImageCreateInfo createInfo_adjusted = *pCreateInfo;
 
-  // We can't process this call if it carries an unknown format
-  if(pCreateInfo->format == VK_FORMAT_UNDEFINED)
+  // An opaque Android external format must use VK_FORMAT_UNDEFINED. It can be sampled
+  // during playback of a video, but the driver need not support transfers or mutable views.
+  bool opaqueAndroidFormat = false;
+#if ENABLED(RDOC_ANDROID)
+  if(pCreateInfo->format == VK_FORMAT_UNDEFINED && IsAndroidHardwareBufferImage(pCreateInfo))
+  {
+    const VkExternalFormatANDROID *external = (const VkExternalFormatANDROID *)FindNextStruct(
+        pCreateInfo, VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID);
+    opaqueAndroidFormat = external && external->externalFormat != 0;
+  }
+#endif
+  if(pCreateInfo->format == VK_FORMAT_UNDEFINED && !opaqueAndroidFormat)
   {
     RDCERR("Image format undefined");
     return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -3010,8 +3070,11 @@ VkResult WrappedVulkan::vkCreateImage(VkDevice device, const VkImageCreateInfo *
     }
   }
 
-  SetImageUsageFlags(&createInfo_adjusted, usage);
-  SetImageCreateFlags(&createInfo_adjusted, flags);
+  if(!opaqueAndroidFormat)
+  {
+    SetImageUsageFlags(&createInfo_adjusted, usage);
+    SetImageCreateFlags(&createInfo_adjusted, flags);
+  }
 
   VkResult ret;
   SERIALISE_TIME_CALL(
@@ -3082,10 +3145,7 @@ VkResult WrappedVulkan::vkCreateImage(VkDevice device, const VkImageCreateInfo *
           // we can't call vkGetImageMemoryRequirements on AHB-backed images until they are bound
           if(next->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO)
           {
-            VkExternalMemoryImageCreateInfo *extCreateInfo = (VkExternalMemoryImageCreateInfo *)next;
-            resInfo.imageInfo.isAHB =
-                (extCreateInfo->handleTypes &
-                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) != 0;
+            resInfo.imageInfo.isAHB = IsAndroidHardwareBufferImage(pCreateInfo);
             break;
           }
         }
@@ -3122,7 +3182,7 @@ VkResult WrappedVulkan::vkCreateImage(VkDevice device, const VkImageCreateInfo *
         // for external images, try creating a non-external version and take the worst case of
         // memory requirements, in case the non-external one (as we will replay it) needs more
         // memory or a stricter alignment
-        if(isExternal)
+        if(isExternal && !opaqueAndroidFormat)
         {
           bool removed = false;
           removed |= RemoveNextStruct(&createInfo_adjusted,
@@ -3159,11 +3219,6 @@ VkResult WrappedVulkan::vkCreateImage(VkDevice device, const VkImageCreateInfo *
               resInfo.memreqs.size = mrq.size;
               resInfo.memreqs.alignment = mrq.alignment;
               resInfo.memreqs.memoryTypeBits = mrq.memoryTypeBits;
-
-              resInfo.banDedicated =
-                  m_PhysicalDeviceData.driverProps.driverID != VK_DRIVER_ID_MESA_PANVK;
-              RDCWARN("Android hardware buffer backed image, %s dedicated memory",
-                      resInfo.banDedicated ? "banning" : "allowing");
             }
             else
             {
@@ -3425,7 +3480,7 @@ VkResult WrappedVulkan::vkCreateImageView(VkDevice device, const VkImageViewCrea
   VkImageViewUsageCreateInfo *usageInfo = (VkImageViewUsageCreateInfo *)FindNextStruct(
       unwrappedInfo, VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO);
 
-  if(usageInfo)
+  if(usageInfo && pCreateInfo->format != VK_FORMAT_UNDEFINED)
   {
     VkSampleCountFlagBits samples;
     if(IsCaptureMode(m_State))
@@ -3784,7 +3839,13 @@ bool WrappedVulkan::Serialise_vkBindImageMemory2(SerialiserType &ser, VkDevice d
     }
 
     VkBindImageMemoryInfo *unwrapped = UnwrapInfos(m_State, pBindInfos, bindInfoCount);
-    ObjDisp(device)->BindImageMemory2(Unwrap(device), bindInfoCount, unwrapped);
+    VkResult ret = ObjDisp(device)->BindImageMemory2(Unwrap(device), bindInfoCount, unwrapped);
+    if(ret != VK_SUCCESS)
+    {
+      SET_ERROR_RESULT(m_FailedReplayResult, ResultCode::APIReplayFailed,
+                       "Failed to bind image memory on replay: %s", ToStr(ret).c_str());
+      return false;
+    }
   }
 
   return true;
@@ -3800,10 +3861,23 @@ VkResult WrappedVulkan::vkBindImageMemory2(VkDevice device, uint32_t bindInfoCou
 
   CHECK_VKR(this, ret);
 
+  // An unsuccessful batch may contain individual successful binds with maintenance6.
+  // Never mark a failed bind complete or query its still-unbound AHB image.
+  const auto bound = [ret](const VkBindImageMemoryInfo &info) {
+    if(ret == VK_SUCCESS)
+      return true;
+    const VkBindMemoryStatus *status =
+        (const VkBindMemoryStatus *)FindNextStruct(&info, VK_STRUCTURE_TYPE_BIND_MEMORY_STATUS);
+    return status && status->pResult && *status->pResult == VK_SUCCESS;
+  };
+
   if(IsCaptureMode(m_State))
   {
     for(uint32_t i = 0; i < bindInfoCount; i++)
     {
+      if(!bound(pBindInfos[i]))
+        continue;
+
       VkResourceRecord *imgrecord = GetRecord(pBindInfos[i].image);
       VkResourceRecord *memrecord = GetRecord(pBindInfos[i].memory);
 
@@ -3911,8 +3985,11 @@ VkResult WrappedVulkan::vkBindImageMemory2(VkDevice device, uint32_t bindInfoCou
   {
     for(uint32_t i = 0; i < bindInfoCount; i++)
     {
+      if(!bound(pBindInfos[i]))
+        continue;
+
       LockedImageStateRef state = FindImageState(GetResID(pBindInfos[i].image));
-      if(!state)
+      if(state)
         state->isMemoryBound = true;
       else
         RDCERR("Binding memory to unknown image %s", ToStr(GetResID(pBindInfos[i].image)).c_str());

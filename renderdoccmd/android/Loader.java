@@ -1,6 +1,8 @@
 package @RENDERDOC_ANDROID_PACKAGE_NAME@;
 import android.os.Build;
-import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
+import android.util.Log;
 import android.view.WindowManager;
 import android.os.Environment;
 import android.content.Intent;
@@ -22,37 +24,31 @@ public class Loader extends android.app.NativeActivity
         if(Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
             return;
 
-        String[] permission = new String[1];
         if (Build.VERSION.SDK_INT < 30 /*Build.VERSION_CODES.R*/) {
-            permission[0] = android.Manifest.permission.WRITE_EXTERNAL_STORAGE;
-
-            requestPermissions(permission, 1);
-
-            // Request is asynchronous, so prevent connection to server until permissions granted.
-            while(checkSelfPermission(permission[0])
-                != android.content.pm.PackageManager.PERMISSION_GRANTED)
-            {
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    break;
-                }
-            }
+            // Permission callbacks and NativeActivity lifecycle events run on this thread.
+            // Waiting here prevents Android from delivering the result and causes an ANR.
+            String permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE;
+            if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[] { permission }, 1);
         }
         else {
-            permission[0] = "android.permission.MANAGE_EXTERNAL_STORAGE"; // android.Manifest.permission.MANAGE_EXTERNAL_STORAGE;
-
             try {
                 java.lang.reflect.Method method = Environment.class.getMethod("isExternalStorageManager");
 
                 Boolean result = (Boolean)method.invoke(null);
 
-                // Popup a dialog if we haven't granted Android storage permissions.
+                // Only request access for this ABI's helper. Some OEMs only provide the list.
                 if (!result) {
-                    Intent viewIntent = new Intent( "android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"  /*android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION*/);
-                    startActivity(viewIntent);
+                    try {
+                        startActivity(new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                                                 Uri.parse("package:" + getPackageName())));
+                    } catch (ActivityNotFoundException e) {
+                        startActivity(new Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"));
+                    }
                 }
-            } catch(Exception e) { }
+            } catch (Exception e) {
+                Log.w("renderdoccmd", "Unable to open the storage permission settings", e);
+            }
         }
     }
 }

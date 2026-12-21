@@ -32,7 +32,6 @@ namespace Android
 bool IsHostADB(const char *hostname);
 rdcstr GetPackageName(const rdcstr &packageAndActivity);
 rdcstr GetActivityName(const rdcstr &packageAndActivity);
-void ResetCaptureSettings(const rdcstr &deviceID);
 void ExtractDeviceIDAndIndex(const rdcstr &hostname, int &index, rdcstr &deviceID);
 Process::ProcessResult adbExecCommand(const rdcstr &deviceID, const rdcstr &args,
                                       const rdcstr &workDir = ".", bool silent = false);

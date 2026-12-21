@@ -1074,7 +1074,7 @@ void WrappedOpenGL::UseUnusedSupportedFunction(const char *name)
     if(m_UnsupportedFunctions.size() > i)
       unsupportedStatus += " - ...\n";
 
-    RenderDoc::Inst().SetDriverUnsupportedMessage(RDCDriver::OpenGL, unsupportedStatus);
+    RenderDoc::Inst().SetDriverUnsupportedMessage(GetDriverType(), unsupportedStatus);
   }
 }
 
@@ -3548,6 +3548,8 @@ void WrappedOpenGL::AttemptCapture()
   m_State = CaptureState::ActiveCapturing;
 
   m_DebugMessages.clear();
+  m_EGLImageImported = false;
+  m_EGLImageReported = false;
 
   if(!HasExt[KHR_debug] && RenderDoc::Inst().GetCaptureOptions().apiValidation)
   {
@@ -3734,6 +3736,23 @@ void WrappedOpenGL::Serialise_DebugMessages(SerialiserType &ser)
 
   if(ser.IsWriting())
   {
+    // Store this on the first affected action, using the existing capture format. A binding is
+    // evidence of a possible dependency, not proof that the shader sampled the image.
+    if(!m_EGLImageReported &&
+       (m_EGLImageImported || (IsGLES && GetCtxData().HasExternalTexture()) ||
+        GetResourceManager()->ReferencesEGLImage()))
+    {
+      DebugMessage msg = {};
+      msg.category = MessageCategory::Portability;
+      msg.severity = MessageSeverity::High;
+      msg.source = MessageSource::RuntimeWarning;
+      msg.description =
+          "[BREAD_EGLIMAGE_UNRESOLVED] External image storage was imported or bound. Its pixels "
+          "are not reconstructed on replay. Check dependent draws before comparing images.";
+      m_DebugMessages.push_back(msg);
+      m_EGLImageReported = true;
+      RDCWARN("%s", msg.description.c_str());
+    }
     DebugMessages.swap(m_DebugMessages);
   }
 
@@ -3743,6 +3762,11 @@ void WrappedOpenGL::Serialise_DebugMessages(SerialiserType &ser)
   // serialised ones
   if(ser.IsReading() && IsLoading(m_State) && m_ReplayOptions.apiValidation)
   {
+    // Re-running GL validation cannot recover missing capture-time storage.
+    for(const DebugMessage &msg : DebugMessages)
+      if(msg.source == MessageSource::RuntimeWarning &&
+         msg.description.beginsWith("[BREAD_EGLIMAGE_UNRESOLVED]"))
+        m_DebugMessages.push_back(msg);
     DebugMessages = m_DebugMessages;
     m_DebugMessages.removeIf([](const DebugMessage &msg) { return msg.eventId == 0; });
     DebugMessages.removeIf([](const DebugMessage &msg) { return msg.eventId != 0; });
