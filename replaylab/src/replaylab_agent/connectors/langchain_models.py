@@ -163,6 +163,12 @@ def build_chat_model(
         surface = openai_api_surface(profile)
         kwargs = _common_kwargs(profile, max_retries, openai_stream=True)
         kwargs.update({"model": model_name, "api_key": api_key, "base_url": endpoint})
+        if profile.options.get("trusted_http_endpoint"):
+            # The user approved one LAN address, not a proxy or redirect destination.
+            import httpx
+            transport = dict(trust_env=False, follow_redirects=False, timeout=kwargs["timeout"])
+            kwargs.update(http_client=httpx.Client(**transport),
+                          http_async_client=httpx.AsyncClient(**transport), openai_proxy="")
         if reasoning_effort and reasoning_effort != "none":
             kwargs.pop("temperature", None)
         if _max_output_tokens(profile):

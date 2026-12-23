@@ -246,7 +246,8 @@ async def discover_models(
     # a missing NO_PROXY entry would otherwise send the complete Authorization
     # header to the proxy.  An explicit True can never override this boundary;
     # False remains available to disable proxies for a remote endpoint too.
-    client_trust_env = bool(trust_env) and not is_loopback_endpoint(profile.endpoint)
+    client_trust_env = (bool(trust_env) and not is_loopback_endpoint(profile.endpoint)
+                        and not profile.options.get("trusted_http_endpoint"))
     attempts: list[dict[str, Any]] = []
     last_error = "the endpoint may not implement model listing"
     try:
@@ -309,7 +310,16 @@ async def discover_models(
                             last_error = "non-JSON response"
                             attempts[-1]["error"] = "non-json-response"
                             continue
-                        models = _parse_models(profile.provider.protocol, payload)[:200]
+                        protocol = profile.provider.protocol
+                        models = _parse_models(protocol, payload)[:200]
+                        if not models and protocol in {"openai-chat", "openai-responses"}:
+                            rows = _openai_model_rows(payload)
+                            if isinstance(payload, dict) and payload.get("error"):
+                                attempts[-1]["modelList"] = "provider-error"
+                            elif rows is None:
+                                attempts[-1]["modelList"] = "unknown-format"
+                            else:
+                                attempts[-1]["modelList"] = "missing-ids" if rows else "empty"
                         return base_url, models, attempts
                 except (AuthenticationError, ConnectorError):
                     raise
@@ -378,15 +388,36 @@ def _model_list_requests(
     raise ConfigurationError(f"no no-generation probe for protocol: {protocol}")
 
 
+def _openai_model_rows(payload: Any) -> list | None:
+    if isinstance(payload, list):
+        return payload
+    if not isinstance(payload, dict) or payload.get("error"):
+        return None
+    data = payload.get("data")
+    nested = data.get("models") if isinstance(data, dict) else None
+    rows = [v for v in (data, payload.get("models"), nested) if isinstance(v, list)]
+    return next((v for v in rows if v), [] if rows else None)
+
+
 def _parse_models(protocol: str, payload: Any) -> list[str]:
+    if protocol in {"openai-chat", "openai-responses"}:
+        ids = set()
+        for item in _openai_model_rows(payload) or []:
+            if isinstance(item, dict):
+                item = next((item[k] for k in ("id", "model_id", "slug", "model", "name")
+                             if isinstance(item.get(k), str) and item[k].strip()), None)
+            if not isinstance(item, str) or any(c in item for c in ("\r", "\n", "\0")):
+                continue
+            value = item.strip()
+            if value and len(value) <= 512:
+                ids.add(value)
+        return sorted(ids)
     if not isinstance(payload, dict):
         return []
     if protocol == "google-genai":
         raw = payload.get("models")
     else:
         raw = payload.get("data")
-        if not isinstance(raw, list) and protocol in {"openai-chat", "openai-responses"}:
-            raw = payload.get("models")
     if not isinstance(raw, list):
         return []
     result: list[str] = []

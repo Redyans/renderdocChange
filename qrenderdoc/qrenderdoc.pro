@@ -200,6 +200,7 @@ SOURCES += Code/qrenderdoc.cpp \
     Windows/BookmarksView.cpp \
     Windows/TextureViewer.cpp \
     Windows/ShaderViewer.cpp \
+    Windows/ShaderPerformance.cpp \
     Windows/ShaderMessageViewer.cpp \
     Windows/DescriptorViewer.cpp \
     Widgets/Extended/RDLineEdit.cpp \
@@ -311,6 +312,7 @@ HEADERS += Code/CaptureContext.h \
     Windows/BookmarksView.h \
     Windows/TextureViewer.h \
     Windows/ShaderViewer.h \
+    Windows/ShaderPerformance.h \
     Windows/ShaderMessageViewer.h \
     Windows/DescriptorViewer.h \
     Widgets/Extended/RDLineEdit.h \

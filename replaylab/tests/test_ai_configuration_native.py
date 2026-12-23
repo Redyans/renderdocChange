@@ -76,6 +76,59 @@ def test_offline_add_edit_and_default_are_readable_by_the_backend(native):
     assert store.profiles["test-local"].models == ["model-b"]
 
 
+@pytest.mark.parametrize("preset,default", [("custom-openai", "chat"), ("openai", "responses")])
+def test_openai_protocol_is_persisted_and_auto_restores_inference(native, preset, default):
+    from replaylab_agent.connectors.langchain_models import openai_api_surface
+
+    url = "https://gateway.invalid/v1"
+    assert add(native, "endpoint", preset, "fixture", "--base-url", url)["exitCode"] == 0
+    for selected, expected in [("responses", "responses"), ("chat", "chat"), ("", default)]:
+        result = native("profile", "update", "endpoint", "--option", "api=" + selected,
+                        "--allowed-model", "fixture", "--default-model", "fixture", "--json")
+        assert result["exitCode"] == 0, result
+        profile = ProfileStore(native.path).load().profiles["endpoint"]
+        assert profile.options == ({"api": selected} if selected else {})
+        assert json.loads(result["output"])["options"] == profile.options
+        assert openai_api_surface(profile) == expected
+    assert native("profile", "update", "endpoint", "--option", "api=invalid",
+                  "--allowed-model", "fixture", "--default-model", "fixture")["exitCode"] != 0
+    assert ProfileStore(native.path).load().profiles["endpoint"].options == {}
+
+
+def test_protocol_change_does_not_relax_transport_or_apply_to_unrelated_providers(native):
+    assert add(native, "other", "ollama", "fixture", "--option", "api=responses")["exitCode"] != 0
+    args = ("--option", "api=responses", "--base-url")
+    assert add(native, "unsafe", "custom-openai", "fixture", *args,
+               "http://gateway.invalid/v1")["exitCode"] != 0
+    assert add(native, "local", "custom-openai", "fixture", *args,
+               "http://127.0.0.1:8000/v1")["exitCode"] == 0
+
+
+@pytest.mark.parametrize("host", ["10.0.26.27", "172.16.1.1", "172.31.255.1", "192.168.2.3"])
+def test_custom_openai_private_http_requires_exact_match(native, host):
+    url = f"http://{host}:23000/v1"
+    args = ("--base-url", url, "--option", "api=responses")
+    assert add(native, "lan", "custom-openai", "fixture", *args)["exitCode"] != 0
+    assert add(native, "lan", "custom-openai", "fixture", *args,
+               "--option", "trusted_http_endpoint=" + url)["exitCode"] == 0
+    profile = ProfileStore(native.path).load().profiles["lan"]
+    profile.validate()
+    assert profile.options == {"api": "responses", "trusted_http_endpoint": url}
+    models = ("--allowed-model", "fixture", "--default-model", "fixture")
+    assert native("profile", "update", "lan", *models, "--base-url", url + "2")["exitCode"] != 0
+    assert native("profile", "update", "lan", *models, "--base-url", "https://gateway.invalid/v1",
+                  "--option", "trusted_http_endpoint=")["exitCode"] == 0
+    assert ProfileStore(native.path).load().profiles["lan"].options == {"api": "responses"}
+
+
+@pytest.mark.parametrize("host", ["api.invalid", "203.0.113.1", "169.254.169.254",
+                                   "172.15.0.1", "172.32.0.1", "10.0.2.1@203.0.113.1"])
+def test_http_opt_in_never_allows_unrelated_destinations(native, host):
+    url = "http://" + host + "/v1"
+    assert add(native, "remote", "custom-openai", "fixture", "--base-url", url,
+               "--option", "trusted_http_endpoint=" + url)["exitCode"] != 0
+
+
 def test_image_input_round_trips_as_a_boolean_and_auto_restores_model_defaults(native):
     models = ("--allowed-model", "deepseek-flash", "--default-model", "deepseek-flash")
     efforts = {"deepseek-flash": ["high"]}

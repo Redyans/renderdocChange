@@ -225,6 +225,8 @@ def _parser() -> argparse.ArgumentParser:
     source.add_argument("--profile", default="")
     source.add_argument("--preset", default="")
     discover.add_argument("--base-url", default="")
+    discover.add_argument("--allow-private-http", action="store_true",
+                          help="Allow plaintext to this custom RFC 1918 endpoint for discovery only")
     discover.add_argument("--api-key-env", default="")
     discover.add_argument("--api-key-stdin", action="store_true")
     discover.add_argument("--timeout", type=float, default=15.0)
@@ -863,6 +865,8 @@ def _discovery_profile(args: argparse.Namespace, store: ProfileStore) -> Profile
             default_model=marker,
             base_url=args.base_url,
             api_key_env=args.api_key_env,
+            options=({"trusted_http_endpoint": args.base_url}
+                     if getattr(args, "allow_private_http", False) else {}),
         )
     return store.active()
 

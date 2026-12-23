@@ -446,19 +446,19 @@
 <context>
     <name>AIAssistant</name>
     <message>
-        <location filename="../Windows/AI/AIAssistant.cpp" line="+12095"/>
+        <location filename="../Windows/AI/AIAssistant.cpp" line="+12243"/>
         <source>Loading Skills...</source>
         <translation>正在加载技能……</translation>
     </message>
     <message>
-        <location line="-7693"/>
-        <location line="+7747"/>
+        <location line="-7841"/>
+        <location line="+7895"/>
         <source>Skills</source>
         <translation>技能</translation>
     </message>
     <message>
-        <location line="-7742"/>
-        <location line="+7771"/>
+        <location line="-7890"/>
+        <location line="+7919"/>
         <source>MCP servers</source>
         <translation>MCP 服务器</translation>
     </message>
@@ -517,7 +517,7 @@
         <translation>参数（每行一个）</translation>
     </message>
     <message>
-        <location line="-8865"/>
+        <location line="-9013"/>
         <source>Type @ to load a Skill or MCP server for this message (@skill:&lt;id&gt;, @mcp:&lt;id&gt;).</source>
         <translation>输入 @ 可为本条消息加载技能或 MCP 服务器（@skill:&lt;id&gt;、@mcp:&lt;id&gt;）。</translation>
     </message>
@@ -1003,14 +1003,14 @@
         <location line="+1"/>
         <location line="+1981"/>
         <location line="+235"/>
-        <location line="+8364"/>
+        <location line="+8512"/>
         <location line="+725"/>
         <location line="+41"/>
         <source>New conversation</source>
         <translation>新建对话</translation>
     </message>
     <message>
-        <location line="-11340"/>
+        <location line="-11488"/>
         <source>Starting...</source>
         <translation>正在启动…</translation>
     </message>
@@ -1129,12 +1129,12 @@
     </message>
     <message>
         <location line="+311"/>
-        <location line="+8892"/>
+        <location line="+9040"/>
         <source>Running</source>
         <translation>正在运行</translation>
     </message>
     <message>
-        <location line="-8878"/>
+        <location line="-9026"/>
         <source>%1 capture action(s) running</source>
         <translation>正在运行 %1 个捕获操作</translation>
     </message>
@@ -1203,13 +1203,13 @@
         <location line="-4035"/>
         <location line="+459"/>
         <location line="+3584"/>
-        <location line="+6086"/>
+        <location line="+6234"/>
         <location line="+328"/>
         <source>This action requires an open capture.</source>
         <translation>此操作需要打开一个捕获。</translation>
     </message>
     <message>
-        <location line="-11763"/>
+        <location line="-11911"/>
         <source>Tencent CodeBuddy / Hunyuan Subscription (ACP)</source>
         <comment>provider.codebuddy-acp.title</comment>
         <translation>腾讯 CodeBuddy / 混元订阅（ACP）</translation>
@@ -1379,18 +1379,18 @@
     <message>
         <location line="+35"/>
         <location line="+153"/>
-        <location line="+2909"/>
+        <location line="+3057"/>
         <source>AI host was not found</source>
         <translation>找不到 AI 主机</translation>
     </message>
     <message>
-        <location line="-2836"/>
-        <location line="+2203"/>
+        <location line="-2984"/>
+        <location line="+2334"/>
         <source>Command timed out</source>
         <translation>命令超时</translation>
     </message>
     <message>
-        <location line="-2311"/>
+        <location line="-2442"/>
         <source>Command failed with exit code %1</source>
         <translation>命令失败，退出代码为 %1</translation>
     </message>
@@ -1430,12 +1430,12 @@
         <location line="+53"/>
         <location line="+343"/>
         <location line="+2"/>
-        <location line="+126"/>
+        <location line="+142"/>
         <source>Provider default</source>
         <translation>提供商默认值</translation>
     </message>
     <message>
-        <location line="-288"/>
+        <location line="-304"/>
         <source>Active connection: %1</source>
         <translation>当前连接：%1</translation>
     </message>
@@ -1466,21 +1466,21 @@
     </message>
     <message>
         <location line="+1"/>
-        <location line="+2316"/>
+        <location line="+2464"/>
         <location line="+39"/>
         <location line="+32"/>
         <source>Edit...</source>
         <translation>编辑…</translation>
     </message>
     <message>
-        <location line="-2386"/>
-        <location line="+2355"/>
+        <location line="-2534"/>
+        <location line="+2503"/>
         <location line="+32"/>
         <source>Remove</source>
         <translation>移除</translation>
     </message>
     <message>
-        <location line="-2386"/>
+        <location line="-2534"/>
         <source>Set as Default</source>
         <translation>设为默认值</translation>
     </message>
@@ -2095,18 +2095,19 @@ Size: %2 bytes</source>
     <message>
         <location line="-23"/>
         <location line="+1"/>
-        <location line="+497"/>
+        <location line="+513"/>
         <source>Off</source>
         <translation>关闭</translation>
     </message>
     <message>
-        <location line="-496"/>
-        <location line="+494"/>
+        <location line="-512"/>
+        <location line="+443"/>
+        <location line="+67"/>
         <source>Automatic</source>
         <translation>自动</translation>
     </message>
     <message>
-        <location line="-493"/>
+        <location line="-509"/>
         <source>Adaptive</source>
         <translation>自适应</translation>
     </message>
@@ -2243,7 +2244,7 @@ Size: %2 bytes</source>
         <translation>提供商 API 基础 URL</translation>
     </message>
     <message>
-        <location line="+3"/>
+        <location line="+12"/>
         <source>Leave blank to keep the existing credential</source>
         <translation>留空以保留现有凭据</translation>
     </message>
@@ -2259,18 +2260,18 @@ Size: %2 bytes</source>
     </message>
     <message>
         <location line="+7"/>
-        <location line="+280"/>
+        <location line="+325"/>
         <source>Checking for a saved credential...</source>
         <translation>正在检查已保存的凭据…</translation>
     </message>
     <message>
-        <location line="-279"/>
-        <location line="+274"/>
+        <location line="-324"/>
+        <location line="+319"/>
         <source>No saved credential yet. Enter a key to save it securely.</source>
         <translation>尚无已保存的凭据。输入密钥以安全保存。</translation>
     </message>
     <message>
-        <location line="-273"/>
+        <location line="-318"/>
         <source>Forget Saved Key</source>
         <translation>删除已保存的密钥</translation>
     </message>
@@ -2291,17 +2292,28 @@ Size: %2 bytes</source>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+80"/>
+        <location line="+87"/>
         <source>Provider</source>
         <translation>提供商</translation>
     </message>
     <message>
-        <location line="-79"/>
+        <location line="-86"/>
+        <location line="+202"/>
         <source>API address</source>
         <translation>API 地址</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="-200"/>
+        <source>Allow LAN HTTP for this address (key and chats sent in plaintext)</source>
+        <translation>允许此地址使用内网 HTTP（密钥和对话将明文传输）</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Use only on a trusted network. The API key, chat text and attachments can be read or modified in transit.</source>
+        <translation>仅在可信网络中使用。API 密钥、对话和附件在传输过程中可能被读取或篡改。</translation>
+    </message>
+    <message>
+        <location line="+4"/>
         <source>API key</source>
         <translation>API 密钥</translation>
     </message>
@@ -2358,12 +2370,12 @@ Size: %2 bytes</source>
     </message>
     <message>
         <location line="-49"/>
-        <location line="+403"/>
+        <location line="+447"/>
         <source>I trust this custom ACP command to run as a local process</source>
         <translation>我信任此自定义 ACP 命令作为本地进程运行</translation>
     </message>
     <message>
-        <location line="-399"/>
+        <location line="-443"/>
         <source>Agent command</source>
         <translation>Agent 命令</translation>
     </message>
@@ -2384,32 +2396,32 @@ Size: %2 bytes</source>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+307"/>
+        <location line="+352"/>
         <source>Fetch the provider&apos;s model list, then enable only the models you want to switch between. You can also add an exact model or deployment name manually.</source>
         <translation>获取提供商的模型列表，然后仅启用希望在其间切换的模型。也可以手动添加精确的模型名称或部署名称。</translation>
     </message>
     <message>
-        <location line="-298"/>
-        <location line="+520"/>
-        <location line="+147"/>
+        <location line="-343"/>
+        <location line="+564"/>
+        <location line="+158"/>
         <source>Fetch Models</source>
         <translation>获取模型</translation>
     </message>
     <message>
-        <location line="-665"/>
-        <location line="+298"/>
-        <location line="+133"/>
+        <location line="-720"/>
+        <location line="+343"/>
+        <location line="+132"/>
         <source>Exact model or deployment name</source>
         <translation>精确的模型名称或部署名称</translation>
     </message>
     <message>
-        <location line="-430"/>
+        <location line="-474"/>
         <source>Add</source>
         <translation>添加</translation>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+551"/>
+        <location line="+604"/>
         <location line="+14"/>
         <location line="+19"/>
         <location line="+15"/>
@@ -2418,7 +2430,7 @@ Size: %2 bytes</source>
         <translation>测试模型</translation>
     </message>
     <message>
-        <location line="-601"/>
+        <location line="-654"/>
         <source>Send one short prompt to the selected model to confirm the whole link works. This uses a small amount of your subscription quota.</source>
         <translation>向所选模型发送一条简短提示，确认整条链路可用。这会消耗少量订阅额度。</translation>
     </message>
@@ -2428,7 +2440,12 @@ Size: %2 bytes</source>
         <translation>默认模型</translation>
     </message>
     <message>
-        <location line="+161"/>
+        <location line="+78"/>
+        <source>Use HTTPS or explicitly allow LAN HTTP for a trusted custom OpenAI endpoint with a private IPv4 address. HTTP exposes the API key and conversation.</source>
+        <translation>请使用 HTTPS，或为可信的自定义 OpenAI 端点填写内网 IPv4 地址并勾选允许内网 HTTP。HTTP 会明文传输 API 密钥和对话。</translation>
+    </message>
+    <message>
+        <location line="+121"/>
         <source>Saved credential status is unavailable.</source>
         <translation>已保存凭据的状态不可用。</translation>
     </message>
@@ -2479,14 +2496,14 @@ Size: %2 bytes</source>
         <translation>请先保存此连接，再存储提供商凭据。</translation>
     </message>
     <message>
-        <location line="-261"/>
-        <location line="+282"/>
-        <location line="+877"/>
+        <location line="-299"/>
+        <location line="+327"/>
+        <location line="+947"/>
         <source>Save</source>
         <translation>保存</translation>
     </message>
     <message>
-        <location line="-806"/>
+        <location line="-877"/>
         <source>Run the official %1 command shown above (required)</source>
         <translation>运行上方显示的官方 %1 命令（必需）</translation>
     </message>
@@ -2547,7 +2564,7 @@ Size: %2 bytes</source>
         <translation>Bread AI 将在受隔离管控的终端中打开官方提供商 CLI，等待其交互式登录完成，然后自动测试 ACP。</translation>
     </message>
     <message>
-        <location line="+100"/>
+        <location line="+109"/>
         <source>Save this connection and finish its sign-in first, then reopen it to test a model.</source>
         <translation>请先保存本连接并完成登录，然后重新打开它再测试模型。</translation>
     </message>
@@ -2564,12 +2581,12 @@ Size: %2 bytes</source>
     </message>
     <message>
         <location line="+11"/>
-        <location line="+2088"/>
+        <location line="+2167"/>
         <source>Testing...</source>
         <translation>正在测试…</translation>
     </message>
     <message>
-        <location line="-2065"/>
+        <location line="-2144"/>
         <source>%1 responded successfully to a short test prompt. The link works.</source>
         <translation>%1 已成功响应一条测试提示，链路可用。</translation>
     </message>
@@ -2588,12 +2605,13 @@ Size: %2 bytes</source>
 %2</translation>
     </message>
     <message>
-        <location line="+47"/>
+        <location line="+49"/>
         <source>Fetching...</source>
         <translation>正在获取…</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+14"/>
+        <location line="+9"/>
         <source>Model discovery</source>
         <translation>模型发现</translation>
     </message>
@@ -2603,7 +2621,7 @@ Size: %2 bytes</source>
         <translation>提供商未返回模型列表。可以手动添加精确的模型名称。</translation>
     </message>
     <message>
-        <location line="+45"/>
+        <location line="+94"/>
         <source>Connected, but the discovered model selection could not be saved.</source>
         <translation>连接成功，但无法保存发现的模型选择。</translation>
     </message>
@@ -2651,15 +2669,15 @@ Account: %1</source>
 账户：%1</translation>
     </message>
     <message>
-        <location line="-830"/>
-        <location line="+822"/>
+        <location line="-901"/>
+        <location line="+893"/>
         <location line="+10"/>
-        <location line="+827"/>
+        <location line="+844"/>
         <source>Test Connection</source>
         <translation>测试连接</translation>
     </message>
     <message>
-        <location line="-1206"/>
+        <location line="-1223"/>
         <source>Authentication status unavailable</source>
         <translation>身份验证状态不可用</translation>
     </message>
@@ -2797,7 +2815,7 @@ Device code: %1</source>
         <translation>要更改默认连接，请在另一个连接上选择“设为默认值”。</translation>
     </message>
     <message>
-        <location line="+66"/>
+        <location line="+68"/>
         <source>AI Connection</source>
         <translation>AI 连接</translation>
     </message>
@@ -2807,7 +2825,7 @@ Device code: %1</source>
         <translation>请输入连接名称。</translation>
     </message>
     <message>
-        <location line="+23"/>
+        <location line="+31"/>
         <source>Azure OpenAI</source>
         <translation>Azure OpenAI</translation>
     </message>
@@ -2837,7 +2855,8 @@ Device code: %1</source>
         <translation>请获取模型或添加精确的模型/部署名称，将其启用并选择默认模型。</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="-51"/>
+        <location line="+65"/>
         <source>API key required</source>
         <translation>需要 API 密钥</translation>
     </message>
@@ -2847,7 +2866,7 @@ Device code: %1</source>
         <translation>请输入新选择的提供商的密钥。绝不会跨提供商重复使用凭据。</translation>
     </message>
     <message>
-        <location line="+84"/>
+        <location line="+91"/>
         <source>Custom ACP</source>
         <translation>自定义 ACP</translation>
     </message>
@@ -2898,7 +2917,7 @@ Device code: %1</source>
         <translation>默认连接</translation>
     </message>
     <message>
-        <location line="-2779"/>
+        <location line="-2927"/>
         <source>AI Connection Check</source>
         <translation>AI 连接检查</translation>
     </message>
@@ -2909,7 +2928,7 @@ Device code: %1</source>
         <translation>命令输出超出安全限制</translation>
     </message>
     <message>
-        <location line="+4676"/>
+        <location line="+4824"/>
         <location line="+766"/>
         <source>Add or select an AI connection first.</source>
         <translation>请先添加或选择 AI 连接。</translation>
@@ -3008,7 +3027,7 @@ Device code: %1</source>
         <translation>捕获桥接尚未就绪。</translation>
     </message>
     <message>
-        <location line="-12165"/>
+        <location line="-12313"/>
         <source>This wizard opens `qwen` for /auth, then tests `qwen --acp`. Choose an authentication method offered by your CLI version. ACP model choices are used when exposed; otherwise use the configured default or enter an exact model.</source>
         <comment>provider.qwen-acp.note</comment>
         <translation>向导会打开 `qwen` 进行 /auth 设置，然后测试 `qwen --acp`。请选择当前 CLI 版本提供的认证方式。若 ACP 提供模型选项，可从中选择；否则请使用已配置的默认模型，或输入准确的模型标识。</translation>
@@ -3021,13 +3040,13 @@ Device code: %1</source>
     </message>
     <message>
         <location line="+12"/>
-        <location line="+7173"/>
+        <location line="+7233"/>
         <source>Complete DeepSeek sign-in or save an API key in the browser. Bread AI will test the connection automatically.</source>
         <comment>provider.deepseek-harness-acp.subscription_instruction</comment>
         <translation>在浏览器中完成 DeepSeek 登录或保存 API 密钥。Bread AI 会自动测试连接。</translation>
     </message>
     <message>
-        <location line="-7168"/>
+        <location line="-7228"/>
         <source>Type /auth in the Qwen terminal and select the sign-in or API provider for this connection. Exit after /doctor reports a usable configuration.</source>
         <comment>provider.qwen-acp.subscription_instruction</comment>
         <translation>在 Qwen 终端输入 /auth，为此连接选择登录方式或 API 提供商。/doctor 确认配置可用后退出终端。</translation>
@@ -3222,18 +3241,38 @@ Device code: %1</source>
         <translation>连接名称仅用于显示。qrenderdoc 会自动创建内部稳定标识符。在此启用的模型会显示在 Bread AI 面板的“发送”按钮旁。第一个连接会自动成为默认连接。使用“获取模型”检查 API，或先点“编辑”，再通过“连接/测试”检查订阅。</translation>
     </message>
     <message>
-        <location line="+177"/>
+        <location line="+138"/>
+        <source>Responses (/responses)</source>
+        <translation>Responses (/responses)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Chat Completions (/chat/completions)</source>
+        <translation>Chat Completions (/chat/completions)</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Automatic uses the URL suffix or provider default. The custom endpoint defaults to Chat Completions. OpenAI defaults to Responses. Model discovery uses GET /models for both protocols.</source>
+        <translation>自动模式根据 URL 后缀或提供商默认值选择协议。自定义端点默认使用 Chat Completions，OpenAI 默认使用 Responses。两种协议都通过 GET /models 获取模型列表。</translation>
+    </message>
+    <message>
+        <location line="+41"/>
+        <source>Request protocol</source>
+        <translation>请求协议</translation>
+    </message>
+    <message>
+        <location line="+11"/>
         <source>Limits generated tokens per request. Some models count thinking tokens toward this limit. Leave blank to use the provider default.</source>
         <translation>限制单次请求可生成的 Token 数。部分模型会将思考 Token 计入上限。留空使用提供商默认值。</translation>
     </message>
     <message>
         <location line="+8"/>
-        <location line="+1608"/>
+        <location line="+1733"/>
         <source>Maximum output tokens</source>
         <translation>最大输出 Token</translation>
     </message>
     <message>
-        <location line="-1604"/>
+        <location line="-1729"/>
         <source>On</source>
         <translation>开启</translation>
     </message>
@@ -3258,7 +3297,7 @@ Device code: %1</source>
         <translation>复制登录链接</translation>
     </message>
     <message>
-        <location line="+418"/>
+        <location line="+462"/>
         <source>This confirmation applies only to the exact non-editable command from the built-in provider catalog. The launched Agent remains limited by the per-turn tools and workflow checks. You may uncheck it to prevent the CLI from running.</source>
         <translation>此确认仅适用于 内置提供商目录中内容完全一致且不可编辑的命令。启动后的 Agent 仍受每轮工具范围和工作流检查的限制。可以取消勾选，以阻止 CLI 运行。</translation>
     </message>
@@ -3278,7 +3317,37 @@ Device code: %1</source>
         <translation>要使用多个账号，请为每个账号新建一个连接，并在各自的命令中使用提供商提供的账号或配置选项。</translation>
     </message>
     <message>
-        <location line="+516"/>
+        <location line="+80"/>
+        <source>Model added manually. Select the default model below and save. Availability is checked when you send a request.</source>
+        <translation>已手动添加模型。请在下方选择默认模型并保存，发送请求时才能确认模型是否可用。</translation>
+    </message>
+    <message>
+        <location line="+134"/>
+        <source>Model discovery uses GET /models for both protocols. Check the API address, TLS certificate and access to the model list. If the gateway only supports generation, add the exact model ID manually and select it as the default.</source>
+        <translation>两种协议都通过 GET /models 获取模型列表。请检查 API 地址、TLS 证书和模型列表访问权限。如果网关仅支持生成请求，可以手动添加准确的模型 ID 并设为默认模型。</translation>
+    </message>
+    <message>
+        <location line="+25"/>
+        <source>The gateway returned an empty model list. Check which models your key can list, or enter an exact model ID below and click Add.</source>
+        <translation>网关返回了空列表。请确认密钥可列出的模型，或在下方输入准确的模型 ID，点击“添加”。</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>The gateway returned an error instead of a model list. Check the API address and model listing permission.</source>
+        <translation>网关返回了错误信息，未提供模型列表。请检查 API 地址和获取模型列表的权限。</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>No model IDs were recognized in the gateway response. Enter an exact model ID below and click Add.</source>
+        <translation>未能从网关响应中识别模型 ID。请在下方输入准确的模型 ID，点击“添加”。</translation>
+    </message>
+    <message>
+        <location line="+33"/>
+        <source>Fetched %1 models. Previously enabled IDs were kept. Select the models you want to use.</source>
+        <translation>已获取 %1 个模型，已保留原先启用的模型 ID。请勾选需要使用的模型。</translation>
+    </message>
+    <message>
+        <location line="+309"/>
         <source>Open the link to sign in. To use a different account, copy the link and open it in a private browser window.</source>
         <translation>打开链接登录。要使用其他账号，请复制链接并在浏览器的无痕窗口中打开。</translation>
     </message>
@@ -3288,7 +3357,12 @@ Device code: %1</source>
         <translation>连接测试成功</translation>
     </message>
     <message>
-        <location line="+307"/>
+        <location line="+306"/>
+        <source>Enter a key for the new LAN address. A saved key cannot be reused when switching to a different HTTP endpoint.</source>
+        <translation>请为新内网地址输入密钥。切换到其他 HTTP 端点时不能沿用已保存的密钥。</translation>
+    </message>
+    <message>
+        <location line="+11"/>
         <source>Enter a whole number from 1 to %1, or leave the field blank.</source>
         <translation>请输入 1 到 %1 之间的整数，或将该字段留空。</translation>
     </message>
@@ -3298,7 +3372,7 @@ Device code: %1</source>
         <translation>内置官方 CLI 已在“进程信任”中被禁用。请勾选该处可见的复选框，以允许执行内容完全一致且不可编辑的目录命令；否则请取消。</translation>
     </message>
     <message>
-        <location line="+306"/>
+        <location line="+313"/>
         <source>Remove &apos;%1&apos;? Bread AI will forget its saved API credential, session-only credential, and connection-scoped vendor state. A vendor account sign-in stored by the provider or operating system may remain.</source>
         <translation>移除“%1”？Bread AI 将清除其保存的 API 凭据、仅会话凭据以及连接范围内的提供商状态。由提供商或操作系统存储的提供商账号登录状态可能仍会保留。</translation>
     </message>
@@ -3727,12 +3801,12 @@ Additional direction from the user (re-plan and continue from the preserved cont
         <translation>[后续推理内容见智能体监视器]</translation>
     </message>
     <message>
-        <location line="-8824"/>
+        <location line="-8972"/>
         <source>The artifact no longer exists: %1</source>
         <translation>产物已不存在：%1</translation>
     </message>
     <message>
-        <location line="+8847"/>
+        <location line="+8995"/>
         <location line="+19"/>
         <source>Tool: %1</source>
         <translation>工具：%1</translation>
@@ -4386,7 +4460,7 @@ Additional direction from the user (re-plan and continue from the preserved cont
         <translation>读取脚本随 Bread AI 一起提供；你选择的解释器只需要安装 UnityPy 包（pip install UnityPy）。</translation>
     </message>
     <message>
-        <location line="-12245"/>
+        <location line="-12393"/>
         <location line="+110"/>
         <source>Claude sign-in</source>
         <translation>Claude 登录状态</translation>
@@ -4528,7 +4602,7 @@ Additional direction from the user (re-plan and continue from the preserved cont
         <translation>AI 连接设置无效：%1。</translation>
     </message>
     <message>
-        <location line="+321"/>
+        <location line="+329"/>
         <source>The AI configuration file could not be read. Your existing file has been preserved.</source>
         <translation>无法读取 AI 配置文件。现有文件已保留。</translation>
     </message>
@@ -4553,12 +4627,12 @@ Additional direction from the user (re-plan and continue from the preserved cont
         <translation>提供商的本地状态正在使用中或无法移除。请关闭其正在运行的任务后重试。</translation>
     </message>
     <message>
-        <location line="+81"/>
+        <location line="+110"/>
         <source>The AI configuration file is being updated or cannot be written. Retry saving the connection.</source>
         <translation>AI 配置文件正在更新或无法写入。请重试保存连接。</translation>
     </message>
     <message>
-        <location line="+277"/>
+        <location line="+305"/>
         <source>The AI configuration could not be saved. Your existing file has been preserved.</source>
         <translation>无法保存 AI 配置。现有文件已保留。</translation>
     </message>
@@ -8301,7 +8375,7 @@ Matrix stored </source>
 <context>
     <name>CaptureContext</name>
     <message>
-        <location filename="../Code/CaptureContext.cpp" line="+213"/>
+        <location filename="../Code/CaptureContext.cpp" line="+215"/>
         <source>Connection lost to %1</source>
         <translation>与 %1 的连接已丢失</translation>
     </message>
@@ -8492,7 +8566,7 @@ Would you like to disable python extensions?</source>
         <translation>正在加载捕获...</translation>
     </message>
     <message>
-        <location line="+27"/>
+        <location line="+58"/>
         <source>Error opening capture</source>
         <translation>打开捕获时出错</translation>
     </message>
@@ -8506,7 +8580,7 @@ Would you like to disable python extensions?</source>
 %2</translation>
     </message>
     <message>
-        <location line="+75"/>
+        <location line="+85"/>
         <source>No wayland support</source>
         <translation>不支持 Wayland</translation>
     </message>
@@ -8532,7 +8606,7 @@ This warning will not appear every time this happens, check debug errors/warning
 发生此情况时不一定每次都会显示此警告，请在调试错误/警告窗口中查看详细信息。</translation>
     </message>
     <message>
-        <location line="+90"/>
+        <location line="+95"/>
         <source>Unsaved capture</source>
         <translation>未保存的捕获</translation>
     </message>
@@ -8543,13 +8617,13 @@ This warning will not appear every time this happens, check debug errors/warning
     </message>
     <message>
         <location line="+23"/>
-        <location line="+2977"/>
+        <location line="+3005"/>
         <location line="+45"/>
         <source>Failed to save capture</source>
         <translation>保存捕获失败</translation>
     </message>
     <message>
-        <location line="-3021"/>
+        <location line="-3049"/>
         <source>Capture couldn&apos;t be saved from remote.</source>
         <translation>无法从远程主机保存捕获。</translation>
     </message>
@@ -8619,7 +8693,7 @@ This warning will not appear every time this happens, check debug errors/warning
         <translation>保存时出错</translation>
     </message>
     <message>
-        <location line="+134"/>
+        <location line="+139"/>
         <source>Importing from %1, please wait...</source>
         <translation>正在从 %1 导入，请稍候...</translation>
     </message>
@@ -8655,8 +8729,8 @@ This warning will not appear every time this happens, check debug errors/warning
         <translation>正在将 %1 导出到 %2，请稍候...</translation>
     </message>
     <message>
-        <location line="+90"/>
-        <location line="+2490"/>
+        <location line="+108"/>
+        <location line="+2495"/>
         <location line="+45"/>
         <source>Please wait, working...</source>
         <translation>正在处理，请稍候...</translation>
@@ -13952,6 +14026,16 @@ Do you want to save them?</source>
 <context>
     <name>EventBrowser</name>
     <message>
+        <location filename="../Windows/EventBrowser.cpp" line="+4515"/>
+        <source>Remote replay · %1</source>
+        <translation>远程回放 · %1</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Local replay</source>
+        <translation>本机回放</translation>
+    </message>
+    <message>
         <location filename="../Windows/EventBrowser.ui"/>
         <source>Event Browser</source>
         <translation>事件浏览器</translation>
@@ -14027,12 +14111,45 @@ Do you want to save them?</source>
         <translation>书签</translation>
     </message>
     <message>
-        <location filename="../Windows/EventBrowser.cpp" line="+3984"/>
+        <location filename="../Windows/EventBrowser.cpp" line="-436"/>
         <source>Edit marker location as text</source>
         <translation>以文本形式编辑标记位置</translation>
     </message>
     <message>
-        <location line="+518"/>
+        <location line="+229"/>
+        <location line="+167"/>
+        <location line="+64"/>
+        <source>Collect GPU timings (Ctrl+T)</source>
+        <translation>采集 GPU 耗时（Ctrl+T）</translation>
+    </message>
+    <message>
+        <location line="-78"/>
+        <source>Collect GPU timings on capture load</source>
+        <translation>打开抓帧时自动采集 GPU 耗时</translation>
+    </message>
+    <message>
+        <location line="+13"/>
+        <location line="+66"/>
+        <source>GPU timing unavailable</source>
+        <translation>GPU 耗时不可用</translation>
+    </message>
+    <message>
+        <location line="-61"/>
+        <source>GPU hotspots · %1/%2 timed</source>
+        <translation>GPU 热点 · 已计时 %1/%2</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>EID %1 · %2 ms · %3%</source>
+        <translation>EID %1 · %2 ms · %3%</translation>
+    </message>
+    <message>
+        <location line="+23"/>
+        <source>Collecting GPU timings…</source>
+        <translation>正在采集 GPU 耗时…</translation>
+    </message>
+    <message>
+        <location line="+196"/>
         <source>Event Filter Configuration</source>
         <translation>事件筛选器配置</translation>
     </message>
@@ -14448,7 +14565,7 @@ There is no sorting amongst matches based on optional keywords, so consider maki
         <translation>持续时间</translation>
     </message>
     <message>
-        <location line="+26"/>
+        <location line="+29"/>
         <source>Error saving event list</source>
         <translation>保存事件列表时出错</translation>
     </message>
@@ -14475,7 +14592,7 @@ There is no sorting amongst matches based on optional keywords, so consider maki
         <translation>选择事件浏览器列</translation>
     </message>
     <message>
-        <location line="+211"/>
+        <location line="+225"/>
         <source>&amp;Expand All</source>
         <translation>全部展开(&amp;E)</translation>
     </message>
@@ -14562,7 +14679,7 @@ Path: &apos;%3&apos;</source>
 <context>
     <name>EventFilterModel</name>
     <message>
-        <location line="-4681"/>
+        <location line="-4817"/>
         <source>Unknown filter $%1()</source>
         <comment>EventFilterModel</comment>
         <translation>未知筛选器 $%1()</translation>
@@ -15245,7 +15362,7 @@ If this is not a filter function, surround with quotes.</source>
 <context>
     <name>EventItemModel</name>
     <message>
-        <location line="-2968"/>
+        <location line="-3030"/>
         <source>Name</source>
         <translation>名称</translation>
     </message>
@@ -15253,6 +15370,16 @@ If this is not a filter function, surround with quotes.</source>
         <location line="+3"/>
         <source>Duration (%1)</source>
         <translation>持续时间（%1）</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>GPU (ms)</source>
+        <translation>GPU（ms）</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>GPU (%)</source>
+        <translation>GPU（%）</translation>
     </message>
     <message>
         <location line="+2"/>
@@ -15265,7 +15392,17 @@ If this is not a filter function, surround with quotes.</source>
         <translation>注释（%1）</translation>
     </message>
     <message>
-        <location line="+35"/>
+        <location line="+36"/>
+        <source>No GPU timing for this event. Use the clock to collect timings.</source>
+        <translation>此事件没有 GPU 计时数据。点击时钟按钮采集。</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>%1 ms · %2% of timed draws and dispatches. Coverage: %3/%4.</source>
+        <translation>%1 ms · 占已计时绘制与调度的 %2%。已计时 %3/%4。</translation>
+    </message>
+    <message>
+        <location line="+26"/>
         <source>User-defined Capture</source>
         <translation>用户定义的捕获</translation>
     </message>
@@ -15276,7 +15413,7 @@ If this is not a filter function, surround with quotes.</source>
     </message>
     <message>
         <location line="+21"/>
-        <location line="+432"/>
+        <location line="+456"/>
         <source>Capture Start</source>
         <translation>捕获开始</translation>
     </message>
@@ -17870,7 +18007,7 @@ Close the capture or save to another location.</source>
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../Windows/MainWindow.cpp" line="+177"/>
+        <location filename="../Windows/MainWindow.cpp" line="+178"/>
         <source>Frame comparison and profiling...</source>
         <translation>帧对比与性能分析...</translation>
     </message>
@@ -23071,7 +23208,7 @@ Project: %5</source>
         <translation>组合着色器的中间结果。</translation>
     </message>
     <message>
-        <location line="+2"/>
+        <location line="+3"/>
         <source>Compilation failed; the last good replacement remains active</source>
         <translation>编译失败；仍保留上一个有效替换</translation>
     </message>
@@ -23176,7 +23313,7 @@ Project: %5</source>
         <translation>无法选择 EID %1：%2</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+2"/>
         <source>Could not update project settings</source>
         <translation>无法更新项目设置</translation>
     </message>
@@ -23196,7 +23333,7 @@ Project: %5</source>
         <translation>正在创建项目并添加 %1 个 RDC 引用…</translation>
     </message>
     <message>
-        <location line="-147"/>
+        <location line="-149"/>
         <source>%1 (EID %2)</source>
         <translation>%1（EID %2）</translation>
     </message>
@@ -23211,7 +23348,7 @@ Project: %5</source>
         <translation>通道详情（%1）</translation>
     </message>
     <message>
-        <location line="+68"/>
+        <location line="+70"/>
         <source>Current RenderDoc context freeze completed</source>
         <translation>当前 RenderDoc 上下文冻结已完成</translation>
     </message>
@@ -23281,7 +23418,7 @@ Project: %5</source>
         <translation>拖动分隔线对比图像。</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+2"/>
         <source>EID %1 · %2</source>
         <translation>EID %1 · %2</translation>
     </message>
@@ -24026,12 +24163,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>替换失败；仍保留上一个有效替换</translation>
     </message>
     <message>
-        <location line="-392"/>
+        <location line="-395"/>
         <source>Bread AI</source>
         <translation>Bread AI</translation>
     </message>
     <message>
-        <location line="+527"/>
+        <location line="+530"/>
         <source>The project service is running project recovery</source>
         <translation>项目服务正在执行项目恢复</translation>
     </message>
@@ -24081,12 +24218,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>未能恢复项目数据</translation>
     </message>
     <message>
-        <location line="-363"/>
+        <location line="-366"/>
         <source>Active project: %1</source>
         <translation>活动项目：%1</translation>
     </message>
     <message>
-        <location line="+272"/>
+        <location line="+275"/>
         <source>Matching this RDC to a registered project path…</source>
         <translation>正在按已登记的项目路径匹配此 RDC…</translation>
     </message>
@@ -24111,7 +24248,7 @@ The project folder and every local file will remain on disk.</source>
         <translation>恢复调试前的渲染（Ctrl+Shift+E）</translation>
     </message>
     <message>
-        <location line="+153"/>
+        <location line="+154"/>
         <source>This expression is not supported for visual debugging (%1): %2</source>
         <translation>暂不支持对此表达式进行可视化调试（%1）：%2</translation>
     </message>
@@ -24131,12 +24268,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>正在使用为此 RDC 选择的项目</translation>
     </message>
     <message>
-        <location line="-206"/>
+        <location line="-207"/>
         <source>Resolve</source>
         <translation>解析</translation>
     </message>
     <message>
-        <location line="-449"/>
+        <location line="-452"/>
         <source>%1 cached slices across %2 depth slices</source>
         <translation>%2 个深度切片中已缓存 %1 个</translation>
     </message>
@@ -24322,6 +24459,11 @@ The project folder and every local file will remain on disk.</source>
     </message>
     <message>
         <location line="+7"/>
+        <source>Compare and profile selected frames…</source>
+        <translation>帧对比与性能分析…</translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>Comparing the rendering from before debugging…</source>
         <translation>正在对比调试前的渲染…</translation>
     </message>
@@ -24411,7 +24553,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>无法保存源码副本：%1</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+2"/>
+        <source>Could not start BreadFrames</source>
+        <translation>无法启动 BreadFrames</translation>
+    </message>
+    <message>
+        <location line="+9"/>
         <source>Custom (automatic channels)</source>
         <translation>自定义（自动通道）</translation>
     </message>
@@ -24516,7 +24663,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>文档已加载。流程图支持节点与连线，完整内容仍可在源文本中查看。</translation>
     </message>
     <message>
-        <location line="+3"/>
+        <location line="+2"/>
+        <source>Drop RDC files here or paste them with Ctrl+V.</source>
+        <translation>拖入 RDC 文件或按 Ctrl+V 粘贴。</translation>
+    </message>
+    <message>
+        <location line="+2"/>
         <source>EID %1 · %2 · %3 · %4</source>
         <translation>EID %1 · %2 · %3 · %4</translation>
     </message>
@@ -24603,7 +24755,7 @@ The project folder and every local file will remain on disk.</source>
     </message>
     <message>
         <location line="+3"/>
-        <location filename="../Windows/MainWindow.cpp" line="-4682"/>
+        <location filename="../Windows/MainWindow.cpp" line="-4683"/>
         <source>Frame Rendering Flow</source>
         <translation>帧渲染流程图</translation>
     </message>
@@ -25766,6 +25918,11 @@ The project folder and every local file will remain on disk.</source>
     </message>
     <message>
         <location line="+1"/>
+        <source>These RDC files are already in the project.</source>
+        <translation>所选 RDC 文件已在项目中。</translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>These calls share an expression; their evaluation order is not expanded here.</source>
         <translation>这些函数位于同一表达式中，此处不展开它们的求值顺序。</translation>
     </message>
@@ -26223,12 +26380,12 @@ The project folder and every local file will remain on disk.</source>
         <translation>未说明</translation>
     </message>
     <message>
-        <location line="-585"/>
+        <location line="-588"/>
         <source>Console</source>
         <translation>控制台</translation>
     </message>
     <message>
-        <location line="+452"/>
+        <location line="+454"/>
         <source>The console could not be opened: %1</source>
         <translation>控制台无法打开：%1</translation>
     </message>
@@ -26248,22 +26405,22 @@ The project folder and every local file will remain on disk.</source>
         <translation>本项目已有 %1 个整理过的着色器；本次捕获中绑定了其中 %2 个：已恢复 %3 个，其中 %4 个替换了你的本地编辑（备份保留在工作区的 ai/local-edits）</translation>
     </message>
     <message>
-        <location line="+70"/>
+        <location line="+71"/>
         <source>Use Compiled HLSL</source>
         <translation>使用编译后的 HLSL</translation>
     </message>
     <message>
-        <location line="-100"/>
+        <location line="-101"/>
         <source>Switch the captured Shader between its original bytes and this workspace&apos;s compiled HLSL. An unchanged source is applied without recompiling.</source>
         <translation>在捕获记录的原始着色器与本工作区编译出的 HLSL 之间切换。源码未改动时直接应用，不重新编译。</translation>
     </message>
     <message>
-        <location line="+101"/>
+        <location line="+102"/>
         <source>Use Original Shader</source>
         <translation>使用原始着色器</translation>
     </message>
     <message>
-        <location line="-331"/>
+        <location line="-332"/>
         <source>No capture is open for this Shader; the switch needs the live capture</source>
         <translation>此着色器没有打开的捕获；切换需要当前捕获</translation>
     </message>
@@ -26278,17 +26435,17 @@ The project folder and every local file will remain on disk.</source>
         <translation>正在恢复捕获中的原始着色器…</translation>
     </message>
     <message>
-        <location line="-412"/>
+        <location line="-415"/>
         <source>Applying the compiled HLSL (compiling first only if the source changed)...</source>
         <translation>正在应用编译后的 HLSL（仅当源码有改动时才先编译）…</translation>
     </message>
     <message>
-        <location line="+471"/>
+        <location line="+474"/>
         <source>Shader switch failed: %1</source>
         <translation>着色器切换失败：%1</translation>
     </message>
     <message>
-        <location line="-414"/>
+        <location line="-416"/>
         <source>Compiled HLSL applied (revision %1, recompiled)</source>
         <translation>已应用编译后的 HLSL（revision %1，已重新编译）</translation>
     </message>
@@ -26298,7 +26455,7 @@ The project folder and every local file will remain on disk.</source>
         <translation>已应用编译后的 HLSL（revision %1，无需重新编译）</translation>
     </message>
     <message>
-        <location line="-29"/>
+        <location line="-30"/>
         <source>Captured Shader restored</source>
         <translation>已恢复捕获中的原始着色器</translation>
     </message>
@@ -27929,6 +28086,474 @@ Select the event @%2 to refresh.</source>
     </message>
 </context>
 <context>
+    <name>ShaderPerformance</name>
+    <message>
+        <location filename="../Windows/ShaderPerformance.cpp" line="+488"/>
+        <source>Arithmetic (A)</source>
+        <translation>算术 (A)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Load / store (LS)</source>
+        <translation>访存 (LS)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Interpolation (V)</source>
+        <translation>插值 (V)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Texture sampling (T)</source>
+        <translation>纹理采样 (T)</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Fused multiply-add (FMA)</source>
+        <translation>融合乘加 (FMA)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Conversion (CVT)</source>
+        <translation>类型转换 (CVT)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Special functions (SFU)</source>
+        <translation>特殊函数 (SFU)</translation>
+    </message>
+    <message>
+        <location line="+29"/>
+        <source>Total</source>
+        <translation>总计</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Shortest path</source>
+        <translation>最短路径</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Longest path</source>
+        <translation>最长路径</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>Pipeline cycles</source>
+        <translation>流水线周期</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Arithmetic breakdown (A)</source>
+        <translation>算术明细 (A)</translation>
+    </message>
+    <message>
+        <location line="+13"/>
+        <source>Path</source>
+        <translation>路径</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Bound</source>
+        <translation>瓶颈 (Bound)</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Highlighted cells are the bottlenecks reported by Mali Offline Compiler for this path. A dash means no estimate is available.</source>
+        <translation>高亮单元格表示 Mali Offline Compiler 给出的该路径瓶颈。破折号表示没有可用的估算数据。</translation>
+    </message>
+    <message>
+        <location line="-361"/>
+        <source>GPU time covers the entire draw or dispatch on the replay device.</source>
+        <translation>GPU 耗时为回放设备上整个绘制或调度事件的耗时。</translation>
+    </message>
+    <message>
+        <location line="-62"/>
+        <location line="+502"/>
+        <source>Other</source>
+        <translation>其他</translation>
+    </message>
+    <message>
+        <location line="-435"/>
+        <source>Target Mali GPU for static estimates</source>
+        <translation>静态估算使用的 Mali GPU</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Target AMD GPU for Vulkan ISA</source>
+        <translation>Vulkan ISA 分析使用的 AMD GPU</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Analyze</source>
+        <translation>分析</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <location line="+743"/>
+        <source>Scan frame</source>
+        <translation>扫描整帧</translation>
+    </message>
+    <message>
+        <location line="-736"/>
+        <location line="+847"/>
+        <source>Current event</source>
+        <translation>当前事件</translation>
+    </message>
+    <message>
+        <location line="-844"/>
+        <source>Filter shader, stage or entry</source>
+        <translation>筛选 Shader、阶段或入口</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>Linked GPU %</source>
+        <translation>关联 GPU 占比 %</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Linked ms</source>
+        <translation>关联毫秒</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Double-click to open a shader at its first event. Linked GPU times cover entire actions and overlap across stages. Static shares count SPIR-V function bodies once per binding.</source>
+        <translation>双击可跳转到 Shader 的首个事件。关联 GPU 耗时覆盖整次绘制或调度，并且不同阶段会重叠。静态占比按每个绑定的 SPIR-V 函数体指令数计算。</translation>
+    </message>
+    <message>
+        <location line="+41"/>
+        <source>Metric</source>
+        <translation>指标</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Value</source>
+        <translation>值</translation>
+    </message>
+    <message>
+        <location line="+44"/>
+        <source>No matching draw or dispatch selected</source>
+        <translation>当前未选中使用此着色器的绘制或调度事件</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>EID %1 · Use Ctrl+T in the Event Browser for GPU timing.</source>
+        <translation>EID %1 · 在事件浏览器中按 Ctrl+T 采集 GPU 耗时。</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>EID %1 · Entire action %2 ms · %3%</source>
+        <translation>EID %1 · 整次调用 %2 ms · %3%</translation>
+    </message>
+    <message>
+        <location line="+17"/>
+        <source>Static analysis requires GLSL or SPIR-V shader bytes.</source>
+        <translation>静态分析需要 GLSL 或 SPIR-V 着色器数据。</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>BreadFrames.exe is missing from the application folder.</source>
+        <translation>应用目录中缺少 BreadFrames.exe。</translation>
+    </message>
+    <message>
+        <location line="+39"/>
+        <source>Could not prepare the shader analysis files.</source>
+        <translation>无法准备着色器分析文件。</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>Analyzing shader…</source>
+        <translation>正在分析着色器…</translation>
+    </message>
+    <message>
+        <location line="+35"/>
+        <source>Shader analysis failed. Retry or check the compiler settings.</source>
+        <translation>着色器分析失败。请重试或检查编译器设置。</translation>
+    </message>
+    <message>
+        <location line="-315"/>
+        <location line="+502"/>
+        <source>ALU float</source>
+        <translation>ALU 浮点</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>ALU input interpolation</source>
+        <translation>ALU 输入插值</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>ALU complex</source>
+        <translation>ALU 复杂运算</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>ALU boolean</source>
+        <translation>ALU 布尔</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>ALU half</source>
+        <translation>ALU 半精度</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>ALU integer</source>
+        <translation>ALU 整数</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>Memory sample</source>
+        <translation>访存采样</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>Memory store</source>
+        <translation>访存写入</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>Memory load</source>
+        <translation>访存读取</translation>
+    </message>
+    <message>
+        <location line="-501"/>
+        <location line="+502"/>
+        <source>Control flow</source>
+        <translation>控制流</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Instruction mix (static)</source>
+        <translation>指令构成（静态）</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Category</source>
+        <translation>类别</translation>
+    </message>
+    <message>
+        <location line="-414"/>
+        <location line="+414"/>
+        <location line="+54"/>
+        <source>Instructions</source>
+        <translation>指令数</translation>
+    </message>
+    <message>
+        <location line="-54"/>
+        <location line="+54"/>
+        <source>Share %</source>
+        <translation>占比 %</translation>
+    </message>
+    <message>
+        <location line="-469"/>
+        <source>Stage</source>
+        <translation>阶段</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Entry</source>
+        <translation>入口</translation>
+    </message>
+    <message>
+        <location line="-2"/>
+        <source>Shader</source>
+        <translation>Shader</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Static share %</source>
+        <translation>静态占比 %</translation>
+    </message>
+    <message>
+        <location line="+674"/>
+        <source>No draw or dispatch events are available for a frame scan.</source>
+        <translation>没有可用于整帧扫描的绘制或调度事件。</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>Scanning frame shaders… %1 events</source>
+        <translation>正在扫描整帧 Shader…%1 个事件</translation>
+    </message>
+    <message>
+        <location line="-682"/>
+        <source>Calls</source>
+        <translation>调用次数</translation>
+    </message>
+    <message>
+        <location line="+889"/>
+        <source>Static estimates · %1 · %2</source>
+        <translation>静态估算 · %1 · %2</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Pipeline cycles overlap. They cannot be added or converted to device milliseconds.</source>
+        <translation>各流水线可并行执行，周期不能相加或换算为设备实际毫秒数。</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>SPIR-V recompiled from GLSL</source>
+        <translation>由 GLSL 重新编译的 SPIR-V</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Captured SPIR-V</source>
+        <translation>抓帧中的 SPIR-V</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Module instructions</source>
+        <translation>模块指令数</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Function body</source>
+        <translation>函数体指令数</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Image ops 87–99</source>
+        <translation>图像操作 87–99</translation>
+    </message>
+    <message>
+        <location line="-446"/>
+        <location line="+453"/>
+        <location line="+10"/>
+        <location line="+7"/>
+        <source>Unavailable</source>
+        <translation>不可用</translation>
+    </message>
+    <message>
+        <location line="-471"/>
+        <location line="+5"/>
+        <source>Source line instructions</source>
+        <translation>源码行指令</translation>
+    </message>
+    <message>
+        <location line="-4"/>
+        <source>No SPIR-V source line mapping is available.</source>
+        <translation>没有可用的 SPIR-V 源码行映射。</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>File</source>
+        <translation>文件</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Line</source>
+        <translation>行</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Instruction mix</source>
+        <translation>指令构成</translation>
+    </message>
+    <message>
+        <location line="+30"/>
+        <source>%1 %2 (%3%)</source>
+        <translation>%1 %2（%3%）</translation>
+    </message>
+    <message>
+        <location line="+93"/>
+        <source>Source line %1 · %2 instructions · %3</source>
+        <translation>源码行 %1 · %2 条指令 · %3</translation>
+    </message>
+    <message>
+        <location line="+64"/>
+        <source>Stopping after the current replay event…</source>
+        <translation>当前回放事件完成后停止…</translation>
+    </message>
+    <message>
+        <location line="+26"/>
+        <source>Cancel scan</source>
+        <translation>取消扫描</translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>Scanning frame shaders… %1 / %2 events</source>
+        <translation>正在扫描整帧 Shader…%1 / %2 个事件</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Frame scan canceled. Previous results were preserved.</source>
+        <translation>整帧扫描已取消，已保留之前的结果。</translation>
+    </message>
+    <message>
+        <location line="+87"/>
+        <source>Timing coverage %1 / %2 actions. GPU shares overlap across shader stages. Missing timings leave linked ms unavailable.</source>
+        <translation>计时覆盖 %1 / %2 个动作。GPU 占比在 Shader 阶段之间会重叠，缺少计时的数据将无法显示关联毫秒。</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>Frame shaders</source>
+        <translation>整帧 Shader</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Scanned %1 events · %2 shader bindings</source>
+        <translation>已扫描 %1 个事件 · %2 个 Shader 绑定</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Current event · %1 shader bindings</source>
+        <translation>当前事件 · %1 个 Shader 绑定</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Use Ctrl+T to collect replay-device GPU timings.</source>
+        <translation>按 Ctrl+T 采集回放设备 GPU 计时。</translation>
+    </message>
+    <message>
+        <location line="+77"/>
+        <source>AMD ISA · %1</source>
+        <translation>AMD ISA · %1</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>ISA instructions</source>
+        <translation>ISA 指令数</translation>
+    </message>
+    <message>
+        <location line="+26"/>
+        <source>Register spill</source>
+        <translation>寄存器溢出</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>%1 bytes</source>
+        <translation>%1 字节</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Work registers</source>
+        <translation>工作寄存器</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Uniform registers</source>
+        <translation>Uniform 寄存器</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Occupancy (%)</source>
+        <translation>线程占用率（%）</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>FP16 arithmetic (%)</source>
+        <translation>FP16 算术（%）</translation>
+    </message>
+</context>
+<context>
     <name>ShaderProcessingTool</name>
     <message>
         <location filename="../Code/Interface/ShaderProcessingTool.cpp" line="+95"/>
@@ -28082,7 +28707,7 @@ Output file is %5 bytes</source>
     </message>
     <message>
         <location/>
-        <location filename="../Windows/ShaderViewer.cpp" line="+4283"/>
+        <location filename="../Windows/ShaderViewer.cpp" line="+4342"/>
         <source>The replay currently has the original shader active</source>
         <translation>重放当前使用原始着色器</translation>
     </message>
@@ -28139,7 +28764,7 @@ Output file is %5 bytes</source>
     </message>
     <message>
         <location/>
-        <location filename="../Windows/ShaderViewer.cpp" line="-3427"/>
+        <location filename="../Windows/ShaderViewer.cpp" line="-3484"/>
         <location line="+4"/>
         <location line="+6"/>
         <location line="+19"/>
@@ -28193,12 +28818,12 @@ Output file is %5 bytes</source>
     </message>
     <message>
         <location filename="../Windows/ShaderViewer.cpp" line="-643"/>
-        <location line="+2055"/>
+        <location line="+2112"/>
         <source>Add to chat</source>
         <translation>添加到聊天</translation>
     </message>
     <message>
-        <location line="-1994"/>
+        <location line="-2051"/>
         <source>Definition: %1:%2</source>
         <translation>定义：%1:%2</translation>
     </message>
@@ -28209,12 +28834,12 @@ Output file is %5 bytes</source>
     </message>
     <message>
         <location line="+49"/>
-        <location line="+1548"/>
+        <location line="+1605"/>
         <source>Disassembly</source>
         <translation>反汇编</translation>
     </message>
     <message>
-        <location line="-1534"/>
+        <location line="-1591"/>
         <source>Disassembly type:</source>
         <translation>反汇编类型：</translation>
     </message>
@@ -28265,12 +28890,12 @@ Output file is %5 bytes</source>
     </message>
     <message>
         <location line="+85"/>
-        <location line="+1927"/>
+        <location line="+1984"/>
         <source>More disassembly formats...</source>
         <translation>更多反汇编格式...</translation>
     </message>
     <message>
-        <location line="-1801"/>
+        <location line="-1858"/>
         <source>Source debugging Unavailable</source>
         <translation>源码调试不可用</translation>
     </message>
@@ -28510,7 +29135,12 @@ Output file is %5 bytes</source>
         <translation>输出签名</translation>
     </message>
     <message>
-        <location line="+59"/>
+        <location line="+52"/>
+        <source>Shader performance</source>
+        <translation>着色器性能</translation>
+    </message>
+    <message>
+        <location line="+60"/>
         <source>Toggle Bookmark</source>
         <translation>切换书签</translation>
     </message>
@@ -28570,7 +29200,7 @@ Output file is %5 bytes</source>
         <translation>未知着色器工具“%1”</translation>
     </message>
     <message>
-        <location line="+262"/>
+        <location line="+266"/>
         <source>Shader disassembly, lines %1-%2</source>
         <translation>着色器反汇编，第 %1-%2 行</translation>
     </message>

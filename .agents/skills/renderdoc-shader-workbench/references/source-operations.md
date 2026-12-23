@@ -204,14 +204,15 @@ should then follow the real final calls.
 
 ## Complete-file editing
 
-When native or API file tools can read and write the owned working file under
-the connection's effective permissions, prefer
+For `proposalEditing.segments`, use exact edits and `segment_label` per coherent
+group. Fix rejected changes using diagnostics. Resume the current checked draft
+after interruptions. Report final static analysis separately from replay.
+For smaller drafts with owned file access, prefer
 `begin_shader_workspace_organization(agent_file_name="organized.hlsl")`
 to obtain the session and complete current proposal in one call. Edit its
 returned `agentFile` with the connection's file tools and import the result through
 `write_shader_workspace_organization_file(source_file=..., kind=proposal)`.
 Use the returned proposal hash as `expected_proposal_sha256` for that import.
-This replaces repeated whole-file range reads and retransmission in write arguments.
 Its `sourceReviewScope` supplies the initial source hash and function inventory.
 Use that inventory with the whole-file read to keep a short scope map for all
 calculation branches, including helper bodies and fallback paths; group related
@@ -223,19 +224,9 @@ coverage, use Bread's source reader. During an organization its response is a
 bounded inline page, including when `mode="complete"` was requested. Continue
 with `mode="range", offset=<nextOffset>` until `nextOffset` is null; the offset is
 characters, not bytes. Check actual coverage instead of the requested mode.
-The whole supported file is up to 4 MiB. Keep the whole program in context and change the proposal with
-ordered `edits` batches. Use `content` when replacing the whole program is useful.
-Tool presence alone does not prove write access. Do not require an inaccessible
-or unwritable local path from such a connection. `mode="range"`
-remains useful for a targeted follow-up, not a compulsory organization workflow.
-If native file access is denied, use supported Bread source tools. Exact draft
-`edits` do not inherit the static rewrite tool's semantic or line-count limits;
-bundle related declarations and callers in the same atomic text batch. The
-scope-aware rename/extraction tools remain useful for their specialized operations.
-Do not regenerate a several-hundred-KiB file for each rename or small compiler fix;
-full-file transport is a fallback for changes that need it, not an editing loop.
-Keep and reuse the working copy you just edited. Batch related changes and the
-source self-review before one proposal import; do not reread or retransmit the
+For files up to 4 MiB, group related declarations and callers in ordered
+`edits`. Reserve `content` for whole replacements. Use Bread source tools if
+file access fails. Reuse the working copy, avoid rereading or retransmitting the
 whole draft after each extraction. If another tool modifies the proposal, inspect
 its returned change evidence or only the affected definitions and callers; obtain
 a fresh full copy only when needed to resolve divergence or incomplete coverage.

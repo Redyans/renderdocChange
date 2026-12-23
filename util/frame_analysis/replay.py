@@ -83,7 +83,10 @@ def save(c, eid, resource, file):
 
 
 def inspect(c, root, options, progress):
-    f = dict(api=enum(c.GetAPIProperties().pipelineType), shaders={}, events=[], warnings=[],
+    api = enum(c.GetAPIProperties().pipelineType)
+    if api == 'OpenGL' and str(options.get('target', '')).startswith('adb://'):
+        api = 'OpenGL ES'
+    f = dict(api=api, shaders={}, events=[], warnings=[],
              output=None, replacements=[], timingScope='draw+dispatch')
     def warn(s):
         if s not in f['warnings'] and len(f['warnings']) < 80:

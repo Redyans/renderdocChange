@@ -127,7 +127,17 @@ paged read in that case. Same-task Host edits inherit the inspected baseline;
 untracked external changes require reading the new bytes. Finalization also
 requires a new source assessment recorded in this task. Byte coverage proves
 delivery of the program, not understanding; assess its bodies and branches below.
-When owned native/API file writes are available, begin with an `agent_file_name`
+For large programs (1000 lines or 64 KiB), follow `proposalEditing.segments`.
+Start from the current complete proposal. Plan coherent groups of calculations.
+Save each group immediately through atomic `edits` with `segment_label` and
+`expected_proposal_sha256`, including helper definitions and their callers together.
+Keep unchanged suffixes intact. The Host checks the merged file before saving.
+Repair rejected changes using the returned diagnostics and retry that group.
+After interruption, begin again without restart, inspect the returned progress
+and current bytes, and continue remaining work. Show saved groups and remaining
+scope to the user. Never resume from a stale temporary copy or infer completion
+from a batch count. Review all paths and perform the final validation below.
+For smaller programs when owned native/API file writes are available, begin with an `agent_file_name`
 using the source language's extension, edit that working copy and import with
 `source_file`. Otherwise use exact `edits` against the current proposal hash.
 Reserve full `content` for complete replacement, not retransmitting unchanged code.
@@ -141,8 +151,8 @@ algorithms and component patterns across all applicable branches and helpers;
 a few improved examples do not finish a family. Edit definitions and callers
 together, review the whole result, and resume from the map without rediscovering
 unchanged paths or publishing each helper separately.
-Treat this phase like editing an IDE buffer: write/import persists the draft;
-do not compile, run ABI checks, apply or start live edit while arranging its parts.
+Write/import persists the draft. Leave segment preflight to the Host.
+Reserve full compile, ABI checks, apply and live edit for final validation.
 Use already exposed tools and known schemas directly. Discover only a specific
 missing capability or contract, then reuse that result for the rest of the task.
 Ordinary organization does not open, reload or restore the capture. Replacement
@@ -183,7 +193,7 @@ catalog, not only its inline preview. In the same review, account for every curr
 reason, as specified in [self-review.md](references/self-review.md). Repair feasible
 gaps; improving a similar expression elsewhere does not resolve a current example.
 
-Import the reviewed working copy, then call `record_shader_organization_review`
+Import any outstanding reviewed changes, then call `record_shader_organization_review`
 with its exact hash, session, four `checks`, structured `scope_review`, findings,
 next actions and verdict under [self-review.md](references/self-review.md).
 `complete` means source quality is ready before compilation; `needs_work` means

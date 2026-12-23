@@ -437,6 +437,7 @@ private:
   GLLiveForwardCursor m_LiveForward;
   bool m_LiveForwardScanned = false;
   bool m_LiveForwardCaptureSafe = false;
+  size_t m_LiveForwardStopChunk = ~size_t(0);
   rdcstr m_LiveForwardReason;
   void TrackCheckpointBufferWrites(GLChunk chunk);
   void ResetCheckpointBufferLineage();

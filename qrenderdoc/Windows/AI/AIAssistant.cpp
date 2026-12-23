@@ -9983,6 +9983,15 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         QComboBox *apiProvider = new QComboBox(apiPage);
         QLineEdit *baseUrl = new QLineEdit(apiPage);
         baseUrl->setPlaceholderText(tr("Provider API base URL"));
+        QComboBox *apiSurface = new QComboBox(apiPage);
+        apiSurface->setObjectName(QStringLiteral("AIOpenAIProtocol"));    // i18n-ignore: UI automation id.
+        apiSurface->addItem(tr("Automatic"), QString());
+        apiSurface->addItem(tr("Responses (/responses)"), QStringLiteral("responses"));
+        apiSurface->addItem(tr("Chat Completions (/chat/completions)"), QStringLiteral("chat"));
+        apiSurface->setToolTip(
+            tr("Automatic uses the URL suffix or provider default. The custom endpoint defaults "
+               "to Chat Completions. OpenAI defaults to Responses. Model discovery uses GET /models "
+               "for both protocols."));
         QLineEdit *apiKey = new QLineEdit(apiPage);
         apiKey->setEchoMode(QLineEdit::Password);
         apiKey->setPlaceholderText(editing ? tr("Leave blank to keep the existing credential")
@@ -10015,6 +10024,13 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         apiHint->setWordWrap(true);
         apiForm->addRow(tr("Provider"), apiProvider);
         apiForm->addRow(tr("API address"), baseUrl);
+        QCheckBox *allowLan = new QCheckBox(
+            tr("Allow LAN HTTP for this address (key and chats sent in plaintext)"), apiPage);
+        allowLan->setObjectName(QStringLiteral("AIAllowLanHttp"));    // i18n-ignore: automation id.
+        allowLan->setToolTip(tr("Use only on a trusted network. The API key, chat text and "
+                                "attachments can be read or modified in transit."));
+        apiForm->addRow(allowLan);
+        apiForm->addRow(tr("Request protocol"), apiSurface);
         apiForm->addRow(tr("API key"), apiKey);
         apiForm->addRow(QString(), rememberKey);
         apiForm->addRow(tr("Saved key"), credentialStatusWidget);
@@ -10179,6 +10195,42 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           // i18n-ignore: ReplayLab profile JSON field used only for identity comparison.
           return !editing || existing.value(lit("preset")).toString() == selectedPresetId();
         };
+        auto savedEndpoint = [&]() {
+          const QString endpoint = existing.value(QStringLiteral("endpoint")).toString();
+          const QString raw = existing.value(QStringLiteral("baseUrl")).toString();
+          // Automatic may rely on an operation suffix removed from the normalized endpoint.
+          if(endpoint.isEmpty() || (AIConfiguration::supportsOpenAIProtocol(selectedPresetId()) &&
+                                    !raw.isEmpty()))
+            return raw;
+          return endpoint;
+        };
+        auto restoreSurface = [&]() {
+          const QJsonObject options = existing.value(QStringLiteral("options")).toObject();
+          const QString saved = options.value(QStringLiteral("api")).toString().trimmed().toLower();
+          apiSurface->setCurrentIndex(selectedProviderMatchesEditingProfile()
+                                         ? qMax(0, apiSurface->findData(saved))
+                                         : 0);
+        };
+        auto updateLanOption = [&]() {
+          allowLan->setChecked(false);
+          allowLan->setVisible(AIConfiguration::canApprovePrivateHttp(selectedPresetId(),
+                                                                      baseUrl->text()));
+        };
+        auto approvedLan = [&]() {
+          return allowLan->isChecked() &&
+                 AIConfiguration::canApprovePrivateHttp(selectedPresetId(), baseUrl->text());
+        };
+        auto checkTransport = [&]() {
+          if(mode->currentData().toString() != QStringLiteral("model") ||
+             !AIConfiguration::requiresSecureTransport(baseUrl->text()) || approvedLan())
+            return true;
+          QMessageBox::warning(
+              &dialog, tr("API address"),
+              tr("Use HTTPS or explicitly allow LAN HTTP for a trusted custom OpenAI endpoint "
+                 "with a private IPv4 address. HTTP exposes the API key and conversation."));
+          baseUrl->setFocus();
+          return false;
+        };
         auto updateOutputTokenVisibility = [&]() {
           const bool supported = AIConfiguration::supportsMaximumOutputTokens(
               presetObject(selectedPresetId()), baseUrl->text());
@@ -10214,6 +10266,8 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         };
         auto clearFetchedModelEfforts = [&]() { fetchedModelEfforts = QJsonValue(); };
         connect(baseUrl, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
+        connect(apiSurface, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+                &dialog, clearFetchedModelEfforts);
         connect(apiKey, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
         connect(azureVersion, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
         connect(vertexProject, &QLineEdit::textChanged, &dialog, clearFetchedModelEfforts);
@@ -10405,6 +10459,13 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           }
           lastPresetId = currentPresetId;
           const QJsonObject preset = presetObject(currentPresetId);
+          const bool showSurface = AIConfiguration::supportsOpenAIProtocol(currentPresetId);
+          apiSurface->setVisible(showSurface);
+          apiForm->labelForField(apiSurface)->setVisible(showSurface);
+          if(providerSelectionChanged)
+            restoreSurface();
+          if(providerSelectionChanged || !editing)
+            updateLanOption();
           const bool showImageInput = AIConfiguration::supportsImageInputOption(preset);
           imageInput->setVisible(showImageInput);
           apiForm->labelForField(imageInput)->setVisible(showImageInput);
@@ -10424,9 +10485,8 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
             }
             fetchModels->setEnabled(true);
             if(!editing || providerSelectionChanged)
-              baseUrl->setText(editing &&
-                                       existing.value(lit("preset")).toString() == currentPresetId
-                                   ? existing.value(lit("endpoint")).toString()
+              baseUrl->setText(editing && selectedProviderMatchesEditingProfile()
+                                   ? savedEndpoint()
                                    : preset.value(lit("baseUrl")).toString());
             const bool usesAPIKey = preset.value(lit("auth")).toString() == lit("api-key");
             apiKey->setEnabled(usesAPIKey);
@@ -10643,6 +10703,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                     refreshCredentialStatus();
                 });
         connect(baseUrl, &QLineEdit::textChanged, &dialog, [&](const QString &) {
+          updateLanOption();
           updateOutputTokenVisibility();
           if(selectedPresetId() == lit("azure-openai"))
             updateProvider();
@@ -10656,9 +10717,17 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
         connect(models, &QListWidget::itemChanged, &dialog,
                 [&](QListWidgetItem *) { updateDefaultModels(); });
         connect(addModel, &QPushButton::clicked, &dialog, [&]() {
-          addModelItem(customModel->text(), true);
+          const QString id = customModel->text().trimmed();
+          if(id.isEmpty())
+            return;
+          addModelItem(id, true);
           customModel->clear();
           updateDefaultModels();
+          if(AIConfiguration::supportsOpenAIProtocol(selectedPresetId()))
+          {
+            modelHint->setText(tr("Model added manually. Select the default model below and save. "
+                                  "Availability is checked when you send a request."));
+          }
         });
         connect(customModel, &QLineEdit::returnPressed, addModel, &QPushButton::click);
 
@@ -10732,7 +10801,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
 
         std::function<void(const QString &, const QString &, bool)> startSubscriptionOperation;
         connect(fetchModels, &QPushButton::clicked, &dialog, [&]() {
-          if(dialogCommandRunning)
+          if(dialogCommandRunning || !checkTransport())
             return;
           if(canFetchSavedAcpModels())
           {
@@ -10750,7 +10819,7 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           const bool useSavedProfile =
               profileExists && selectedProviderMatchesEditingProfile() && apiKey->text().isEmpty() &&
               (mode->currentData().toString() != QStringLiteral("model") ||
-               baseUrl->text().trimmed() == existing.value(QStringLiteral("endpoint")).toString());
+               baseUrl->text().trimmed() == savedEndpoint());
           if(useSavedProfile)
           {
             arguments << lit("--profile") << existingId;
@@ -10759,6 +10828,8 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           else
           {
             arguments << lit("--preset") << selectedPresetId();
+            if(approvedLan())
+              arguments << QStringLiteral("--allow-private-http");
             if(mode->currentData().toString() == lit("model") &&
                !baseUrl->text().trimmed().isEmpty())
               arguments << lit("--base-url") << baseUrl->text().trimmed();
@@ -10784,6 +10855,17 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                 fetchModels->setText(tr("Fetch Models"));
                 if(modelExit != 0 || !result.isObject())
                 {
+                  if(AIConfiguration::supportsOpenAIProtocol(selectedPresetId()))
+                  {
+                    QMessageBox::warning(
+                        &dialog, tr("Model discovery"),
+                        tr("Model discovery uses GET /models for both protocols. Check the API "
+                           "address, TLS certificate and access to the model list. If the gateway "
+                           "only supports generation, add the exact model ID manually and select "
+                           "it as the default.") +
+                            (modelError.isEmpty() ? QString() : QStringLiteral("\n\n") + modelError));
+                    return;
+                  }
                   QMessageBox::warning(
                       &dialog, tr("Model discovery"),
                       modelError.isEmpty()
@@ -10793,17 +10875,66 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                   return;
                 }
                 const QJsonObject payload = result.object();
+                const bool openAI = AIConfiguration::supportsOpenAIProtocol(selectedPresetId());
+                const QJsonArray discovered = payload.value(QStringLiteral("models")).toArray();
+                if(openAI && discovered.isEmpty())
+                {
+                  const QJsonArray attempts = payload.value(QStringLiteral("attempts")).toArray();
+                  const QJsonObject last = attempts.isEmpty() ? QJsonObject() : attempts.last().toObject();
+                  const QString reason = last.value(QStringLiteral("modelList")).toString();
+                  QString message;
+                  if(reason == QStringLiteral("empty"))
+                    message = tr("The gateway returned an empty model list. Check which models "
+                                 "your key can list, or enter an exact model ID below and click Add.");
+                  else if(reason == QStringLiteral("provider-error"))
+                    message = tr("The gateway returned an error instead of a model list. Check "
+                                 "the API address and model listing permission.");
+                  else
+                    message = tr("No model IDs were recognized in the gateway response. "
+                                 "Enter an exact model ID below and click Add.");
+                  modelHint->setText(message);
+                  customModel->setFocus();
+                  return;
+                }
                 const QStringList enabledModels =
                     useSavedProfile ? m_ProfileModels.value(existingId) : QStringList();
                 QSet<QString> enabled;
                 for(const QString &enabledModel : enabledModels)
                   enabled.insert(enabledModel);
-                models->clear();
-                for(const QJsonValue &value : payload.value(lit("models")).toArray())
-                  addModelItem(value.toString(),
-                               enabled.contains(value.toString()) ||
-                                   (!useSavedProfile && models->count() == 0));
-                if(mode->currentData().toString() == lit("model") &&
+                {
+                  const QSignalBlocker blockChanges(models);
+                  if(openAI && models->count() > 0)
+                  {
+                    // Keep checked IDs even when a gateway only lists part of its catalog.
+                    enabled.clear();
+                    for(int i = models->count() - 1; i >= 0; --i)
+                    {
+                      if(models->item(i)->checkState() == Qt::Checked)
+                        enabled.insert(models->item(i)->data(Qt::UserRole).toString());
+                      else
+                        delete models->takeItem(i);
+                    }
+                  }
+                  else
+                    models->clear();
+                  for(const QJsonValue &value : discovered)
+                    addModelItem(value.toString(),
+                                 enabled.contains(value.toString()) ||
+                                     (!useSavedProfile && models->count() == 0));
+                }
+                if(openAI)
+                  modelHint->setText(tr("Fetched %1 models. Previously enabled IDs were kept. "
+                                        "Select the models you want to use.").arg(discovered.size()));
+                // Preserve an operation suffix used by Automatic when discovery returns the root.
+                QString enteredPath = QUrl(baseUrl->text().trimmed()).path().toLower();
+                while(enteredPath.endsWith(QLatin1Char('/')))
+                  enteredPath.chop(1);
+                const bool usesOperationPath =
+                    AIConfiguration::supportsOpenAIProtocol(selectedPresetId()) &&
+                    (enteredPath.endsWith(QStringLiteral("/responses")) ||
+                     enteredPath.endsWith(QStringLiteral("/chat/completions")));
+                // i18n-ignore: command mode and endpoint are internal profile identifiers.
+                if(mode->currentData().toString() == lit("model") && !usesOperationPath && !approvedLan() &&
                    !payload.value(lit("endpoint")).toString().isEmpty())
                   baseUrl->setText(payload.value(lit("endpoint")).toString());
                 fetchedModelEfforts = payload.value(QStringLiteral("modelReasoningEfforts"));
@@ -11564,11 +11695,13 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
                 tr("Choose Set as Default on another connection to change the default."));
           }
 
-          QString endpoint = existing.value(lit("endpoint")).toString();
-          if(endpoint.isEmpty())
-            endpoint = existing.value(lit("baseUrl")).toString();
-          baseUrl->setText(endpoint);
+          baseUrl->setText(savedEndpoint());
           const QJsonObject options = existing.value(lit("options")).toObject();
+          updateLanOption();
+          if(!allowLan->isHidden() &&
+             options.value(QStringLiteral("trusted_http_endpoint")).toString() == savedEndpoint())
+            allowLan->setChecked(true);
+          restoreSurface();
           azureVersion->setText(options.value(lit("api_version")).toString());
           vertexProject->setText(options.value(lit("project")).toString());
           vertexLocation->setText(options.value(lit("location")).toString());
@@ -11633,9 +11766,17 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
           }
           const QString presetId = selectedPresetId();
           const QJsonObject preset = presetObject(presetId);
-          if(presetId.isEmpty())
+          if(presetId.isEmpty() || !checkTransport())
             return;
           const QString apiAddress = baseUrl->text().trimmed();
+          if(approvedLan() && editing && apiAddress != savedEndpoint() && apiKey->text().isEmpty())
+          {
+            QMessageBox::warning(&dialog, tr("API key required"),
+                                 tr("Enter a key for the new LAN address. A saved key cannot be "
+                                    "reused when switching to a different HTTP endpoint."));
+            apiKey->setFocus();
+            return;
+          }
           const bool supportsOutputTokens =
               AIConfiguration::supportsMaximumOutputTokens(preset, apiAddress);
           if(supportsOutputTokens && !maxOutputTokens->text().isEmpty() &&
@@ -11719,6 +11860,13 @@ QWidget *AIAssistant::CreateSettingsPage(QWidget *parent)
             if(!keyEnvironment.isEmpty())
               arguments << lit("--api-key-env") << keyEnvironment;
             arguments << lit("--capability") << lit("tools");
+            if(presetId == QStringLiteral("custom-openai"))
+              arguments << QStringLiteral("--option")
+                        << (QStringLiteral("trusted_http_endpoint=") +
+                            (approvedLan() ? apiAddress : QString()));
+            if(AIConfiguration::supportsOpenAIProtocol(presetId))
+              arguments << QStringLiteral("--option")
+                        << (QStringLiteral("api=") + apiSurface->currentData().toString());
             if(AIConfiguration::supportsImageInputOption(preset))
               arguments << QStringLiteral("--option")
                         << (QStringLiteral("image_input=") + imageInput->currentData().toString());

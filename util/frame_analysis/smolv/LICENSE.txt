@@ -1,0 +1,8 @@
+SMOL-V
+
+The SMOL-V source files in this directory are released into the public domain
+by Aras Pranckevicius. The upstream source and license notice are available at
+https://github.com/aras-p/smol-v
+
+This copy is used by BreadFrames to decode Unity Android Vulkan ShaderData
+before static SPIR-V analysis. It carries no warranty.

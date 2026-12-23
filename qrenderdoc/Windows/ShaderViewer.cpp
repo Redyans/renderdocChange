@@ -41,12 +41,14 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QShortcut>
+#include <QSplitter>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
 #include "Code/CodeEditorService.h"
 #include "Code/Resources.h"
 #include "Code/ScintillaSyntax.h"
+#include "ShaderPerformance.h"
 #include "Widgets/Extended/RDLabel.h"
 #include "Widgets/FindReplace.h"
 #include "scintilla/include/SciLexer.h"
@@ -1417,6 +1419,59 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
                                                         ui->docking->areaOf(ui->inputSig), 0.5f));
     ui->docking->setToolWindowProperties(
         ui->outputSig, ToolWindowManager::HideCloseButton | ToolWindowManager::DisallowFloatWindow);
+
+#if defined(Q_OS_WIN)
+    if(m_ShaderDetails && !m_ShaderDetails->rawBytes.empty() &&
+       ((m_Ctx.APIProps().pipelineType == GraphicsAPI::OpenGL &&
+         m_ShaderDetails->encoding == ShaderEncoding::GLSL) ||
+        (m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan &&
+         m_ShaderDetails->encoding == ShaderEncoding::SPIRV)))
+    {
+      QSplitter *split = new QSplitter(Qt::Horizontal, this);
+      layout()->removeWidget(ui->docking);
+      split->addWidget(ui->docking);
+      m_Performance = new ShaderPerformance(m_Ctx, m_ShaderDetails, m_FileScintillas, split);
+      connect(m_Performance, &ShaderPerformance::sourceLineSelected, this,
+              [this](const QString &file, int line) {
+                if(!m_ShaderDetails || line <= 0)
+                  return;
+                const QString target = QDir::cleanPath(file);
+                int match = -1;
+                for(int i = 0; i < m_ShaderDetails->debugInfo.files.count(); ++i)
+                {
+                  const QString source =
+                      QDir::cleanPath(QString(m_ShaderDetails->debugInfo.files[i].filename));
+                  if(source.compare(target, Qt::CaseInsensitive) == 0)
+                  {
+                    match = i;
+                    break;
+                  }
+                }
+                if(match < 0 && m_ShaderDetails->debugInfo.files.count() == 1)
+                  match = 0;
+                if(match < 0 || match >= m_FileScintillas.count() || !m_FileScintillas[match])
+                  return;
+                ScintillaEdit *editor = m_FileScintillas[match];
+                const int targetLine = qMax(0, line - 1);
+                const int start = int(editor->positionFromLine(targetLine));
+                const int end = int(editor->positionFromLine(targetLine + 1));
+                editor->setSelection(start, qMax(start, end));
+                EnsureLineScrolled(editor, targetLine);
+                ToolWindowManager::raiseToolWindow(editor);
+              });
+      split->addWidget(m_Performance);
+      split->setStretchFactor(0, 1);
+      split->setChildrenCollapsible(false);
+      split->setSizes({700, 470});
+      layout()->addWidget(split);
+      QToolButton *toggle = new QToolButton(ui->toolbar);
+      toggle->setText(tr("Shader performance"));
+      toggle->setCheckable(true);
+      toggle->setChecked(true);
+      ui->horizontalLayout_5->insertWidget(0, toggle);
+      connect(toggle, &QToolButton::toggled, m_Performance, &QWidget::setVisible);
+    }
+#endif
   }
 
   for(ScintillaEdit *edit : m_Scintillas)
@@ -1765,11 +1820,15 @@ void ShaderViewer::OnCaptureLoaded()
 
 void ShaderViewer::OnCaptureClosed()
 {
+  if(m_Performance)
+    m_Performance->cancelScan();
   ToolWindowManager::closeToolWindow(this);
 }
 
 void ShaderViewer::OnEventChanged(uint32_t eventId)
 {
+  if(m_Performance)
+    m_Performance->updateTiming();
   updateDebugState();
   updateWindowTitle();
 }

@@ -2075,16 +2075,25 @@ void GLResourceManager::Apply_InitialState(GLResource res, GLInitialContents &in
               if(details.curType == eGL_TEXTURE_CUBE_MAP)
                 size /= 6;
 
-              byte *buf = new byte[size];
-
+              // GLES already owns the captured bytes in the CPU upload path,
+              // so a complete face can be uploaded directly until the GL call returns.
+              const byte *buf = NULL;
+              byte *scratch = NULL;
               if(IsGLES)
               {
-                details.GetCompressedImageDataGLES(i, targets[trg], size, buf);
+                const bytebuf &data = details.compressedData[i];
+                const size_t face = IsCubeFace(targets[trg]) ? CubeTargetIndex(targets[trg]) : 0;
+                if(size && face < data.size() / size)
+                  buf = data.data() + face * size;
               }
-              else
+              if(!buf)
               {
-                // read to CPU
-                GL.glGetCompressedTextureImageEXT(tex, targets[trg], i, buf);
+                scratch = new byte[size];
+                if(IsGLES)
+                  details.GetCompressedImageDataGLES(i, targets[trg], size, scratch);
+                else
+                  GL.glGetCompressedTextureImageEXT(tex, targets[trg], i, scratch);
+                buf = scratch;
               }
 
               // write to GPU
@@ -2098,7 +2107,7 @@ void GLResourceManager::Apply_InitialState(GLResource res, GLInitialContents &in
                 GL.glCompressedTextureSubImage3DEXT(res.name, targets[trg], i, 0, 0, 0, w, h, d,
                                                     details.internalFormat, (GLsizei)size, buf);
 
-              delete[] buf;
+              delete[] scratch;
             }
           }
           else

@@ -22,6 +22,7 @@ def build_native_qt(tmp_path_factory, name, *sources, asan=False):
         [
             str(vswhere),
             "-latest",
+            "-products", "*",  # Include standalone Visual Studio Build Tools.
             "-requires",
             "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
             "-property",

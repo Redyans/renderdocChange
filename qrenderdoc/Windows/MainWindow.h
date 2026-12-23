@@ -118,7 +118,8 @@ public:
   void captureModified();
   void LoadFromFilename(const QString &filename, bool temporary);
   void LoadCapture(const QString &filename, const ReplayOptions &opts, bool temporary, bool local);
-  QString GetSavePath(QString title = QString(), QString filter = QString());
+  QString GetSavePath(QString title = QString(), QString filter = QString(),
+                      QString captureTarget = QString());
 
   void OnCaptureTrigger(const QString &exe, const QString &workingDir, const QString &cmdLine,
                         const rdcarray<EnvironmentModification> &env, CaptureOptions opts,

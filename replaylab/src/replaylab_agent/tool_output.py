@@ -607,7 +607,8 @@ def _shader_validation_delivery(value: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     delivery = value.get("delivery")
     delivery = delivery if isinstance(delivery, Mapping) else {}
-    for field, budget in (("numericRecovery", 4096), ("diagnostic", 2048), ("delivery", 2048)):
+    for field, budget in (("numericRecovery", 4096), ("diagnostic", 2048), ("delivery", 2048),
+                          ("performance", 4096)):
         item = value.get(field, delivery.get(field))
         if isinstance(item, Mapping) and len(json.dumps(item, ensure_ascii=False).encode("utf-8")) <= budget:
             result[field] = dict(item)

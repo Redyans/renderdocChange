@@ -239,6 +239,14 @@ QString validate(QJsonObject &row)
       keyEnv.isEmpty()))
     return invalidSettings(QStringLiteral("api_key_env"));
   const QString endpoint = endpointFor(row, preset);
+  const QString rawAddress = row.value(QStringLiteral("base_url")).toString();
+  const QJsonObject options = row.value(QStringLiteral("options")).toObject();
+  const QString approval = QStringLiteral("trusted_http_endpoint");
+  const bool privateHttp = options.contains(approval);
+  if(privateHttp &&
+     (options.value(approval).toString() != rawAddress ||
+      !AIConfiguration::canApprovePrivateHttp(row.value(QStringLiteral("preset")).toString(), rawAddress)))
+    return invalidSettings(approval);
   if(!cleanLine(endpoint, 4096))
     return invalidSettings(QStringLiteral("base_url"));
   if(!endpoint.isEmpty())
@@ -246,8 +254,8 @@ QString validate(QJsonObject &row)
     const QUrl url(endpoint, QUrl::StrictMode);
     if(!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery() ||
        url.hasFragment() ||
-       (url.scheme() != QStringLiteral("https") &&
-        (url.scheme() != QStringLiteral("http") || !loopback(url.host()))))
+       (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http")) ||
+       (AIConfiguration::requiresSecureTransport(endpoint) && !privateHttp))
       return invalidSettings(QStringLiteral("base_url"));
   }
   if(!row.value(QStringLiteral("options")).isObject())
@@ -595,6 +603,35 @@ QJsonArray AIConfiguration::providerPresets()
   return catalog().value(QStringLiteral("presets")).toArray();
 }
 
+bool AIConfiguration::supportsOpenAIProtocol(const QString &presetId)
+{
+  return presetId == QStringLiteral("custom-openai") || presetId == QStringLiteral("openai");
+}
+
+bool AIConfiguration::requiresSecureTransport(const QString &address)
+{
+  const QUrl url(address.trimmed(), QUrl::StrictMode);
+  return url.scheme() == QStringLiteral("http") && !loopback(url.host());
+}
+
+bool AIConfiguration::canApprovePrivateHttp(const QString &presetId, const QString &address)
+{
+  if(presetId != QStringLiteral("custom-openai"))
+    return false;
+  const QUrl url(address.trimmed(), QUrl::StrictMode);
+  if(!url.isValid() || url.scheme() != QStringLiteral("http") || !url.userInfo().isEmpty() ||
+     url.hasQuery() || url.hasFragment())
+    return false;
+  const QHostAddress host(url.host());
+  const QString literal =
+      address.trimmed().section(QLatin1Char('/'), 2, 2).section(QLatin1Char(':'), 0, 0);
+  if(host.protocol() != QAbstractSocket::IPv4Protocol || literal != host.toString())
+    return false;
+  // RFC 1918 only. Never permit DNS names, link-local services or public IPs.
+  const quint32 ip = host.toIPv4Address();
+  return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
+}
+
 bool AIConfiguration::supportsImageInputOption(const QJsonObject &preset)
 {
   const QString protocol = preset.value(QStringLiteral("protocol")).toString();
@@ -766,6 +803,7 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
       }
       QJsonArray models, capabilities;
       QJsonDocument fetchedEfforts;
+      bool apiChanged = false;
       bool imageInputChanged = false;
       bool outputTokenLimitChanged = false;
       // Qt 5.9 can invalidate a nested object's binary offsets when the owning row is edited.
@@ -820,6 +858,28 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
         {
           const QString key = value.section(QLatin1Char('='), 0, 0);
           const QString setting = value.mid(key.size() + 1);
+          if(key == QStringLiteral("trusted_http_endpoint") && value.contains(QLatin1Char('=')))
+          {
+            if(setting.isEmpty())
+              options.remove(key);
+            else
+              options[key] = setting;
+            continue;
+          }
+          if(key == QStringLiteral("api"))
+          {
+            apiChanged = true;
+            if(value == QStringLiteral("api="))
+              options.remove(key);
+            else if(setting == QStringLiteral("chat") || setting == QStringLiteral("responses"))
+              options[key] = setting;
+            else
+            {
+              reply.diagnostic = invalidSettings(key);
+              return reply;
+            }
+            continue;
+          }
           if(key == QStringLiteral("image_input"))
           {
             imageInputChanged = true;
@@ -881,6 +941,11 @@ AIConfiguration::Reply AIConfiguration::execute(const QStringList &arguments, co
           if(flag == QStringLiteral("--default-model"))
             row[QStringLiteral("model")] = value;
         }
+      }
+      if(apiChanged && !supportsOpenAIProtocol(row.value(QStringLiteral("preset")).toString()))
+      {
+        reply.diagnostic = invalidSettings(QStringLiteral("api"));
+        return reply;
       }
       if(imageInputChanged &&
          !supportsImageInputOption(presetFor(row.value(QStringLiteral("preset")).toString())))

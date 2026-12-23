@@ -10,11 +10,44 @@ import pytest
 from replaylab_agent.errors import AuthenticationError, ConnectorError
 from replaylab_agent.probe import (
     _openai_endpoint_candidates,
+    _parse_models,
     _probe_agent_launch,
     discover_models,
     probe_profile,
 )
 from replaylab_agent.profiles import Profile
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+@pytest.mark.parametrize("payload, expected", [
+    ({"data": [{"id": " A "}, {"id": "A"}, {"id": "B", "name": "title"}]}, ["A", "B"]),
+    ({"models": [{"slug": "codex"}, {"model_id": "m2"}, {"model": "m1"}]}, ["codex", "m1", "m2"]),
+    ({"data": {"models": [{"name": "m"}]}}, ["m"]),
+    (["m", {"id": "x"}], ["m", "x"]),
+    ({"data": [], "models": ["fallback"]}, ["fallback"]),
+    ({"error": {"message": "no listing"}, "data": ["bad"]}, []),
+    ({"data": [" ", "x" * 513, "a\nb", None, {"display_name": "title"}]}, []),
+])
+def test_openai_gateway_model_ids(protocol, payload, expected):
+    assert _parse_models(protocol, payload) == expected
+
+
+@pytest.mark.parametrize("payload, reason", [
+    ({"data": []}, "empty"),
+    ({"data": [{"display_name": "title"}]}, "missing-ids"),
+    ({"other": "ok"}, "unknown-format"),
+    ({"error": {"message": "redacted"}}, "provider-error"),
+])
+@pytest.mark.asyncio
+async def test_empty_model_discovery_returns_safe_reason(monkeypatch, payload, reason):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+    profile = Profile("test", "custom-openai", "fixture", base_url="https://gateway.invalid/v1")
+    _, models, attempts = await discover_models(profile, api_key="fixture")
+    assert models == []
+    assert attempts[-1]["modelList"] == reason
+    assert "redacted" not in repr(attempts)
 
 
 @pytest.mark.asyncio

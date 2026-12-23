@@ -387,6 +387,12 @@
     <ClCompile Include="Windows\ShaderViewer.cpp">
       <Filter>Windows</Filter>
     </ClCompile>
+    <ClCompile Include="Windows\ShaderPerformance.cpp">
+      <Filter>Windows</Filter>
+    </ClCompile>
+    <ClInclude Include="Windows\ShaderPerformance.h">
+      <Filter>Windows</Filter>
+    </ClInclude>
     <ClCompile Include="Code\ScintillaSyntax.cpp">
       <Filter>Code</Filter>
     </ClCompile>

@@ -47,6 +47,7 @@ _SECRET_VALUE_SUFFIXES = frozenset({"literal", "raw", "value"})
 _ALLOWED_OPTION_KEYS = frozenset(
     {
         "api",
+        "trusted_http_endpoint",
         "api_version",
         "allow_unsandboxed_agent",
         "document_input",
@@ -86,6 +87,16 @@ def _is_loopback_host(hostname: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _private_http_address(host: str) -> bool:
+    """Only literal RFC 1918 IPv4 addresses, never DNS names or link-local services."""
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return any(address in ipaddress.IPv4Network(cidr) for cidr in
+               ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def is_loopback_endpoint(endpoint: str) -> bool:
@@ -347,6 +358,11 @@ class Profile:
             )
         if preset.kind != "agent" and self.agent_env:
             raise ConfigurationError("agent_env is only valid for external Agent profiles")
+        private_http = self.options.get("trusted_http_endpoint")
+        if "trusted_http_endpoint" in self.options and (
+            self.preset != "custom-openai" or not self.base_url or private_http != self.base_url
+        ):
+            raise ConfigurationError("private HTTP approval must match the custom endpoint")
         if self.endpoint:
             try:
                 endpoint = urlsplit(self.endpoint)
@@ -356,9 +372,11 @@ class Profile:
                 raise ConfigurationError("base_url is invalid") from exc
             if endpoint.scheme not in {"http", "https"} or not hostname:
                 raise ConfigurationError("base_url must be an absolute http:// or https:// URL")
-            if endpoint.scheme == "http" and not _is_loopback_host(hostname):
+            if private_http and (endpoint.scheme != "http" or not _private_http_address(hostname)):
+                raise ConfigurationError("private HTTP requires a literal RFC 1918 IPv4 address")
+            if endpoint.scheme == "http" and not _is_loopback_host(hostname) and not private_http:
                 raise ConfigurationError(
-                    "remote base_url must use https://; plaintext http:// is allowed only on loopback"
+                    "remote base_url must use https:// unless explicitly approved for a private endpoint"
                 )
             if endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
                 raise ConfigurationError(

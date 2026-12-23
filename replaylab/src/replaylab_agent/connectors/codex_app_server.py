@@ -1842,6 +1842,8 @@ class CodexAppServerConnector:
                         "For Shader work, begin_shader_workspace_organization(agent_file_name=...) can create "
                         "the complete owned copy; edit the returned agentFile.path, then import it with "
                         "write_shader_workspace_organization_file(source_file=agentFile.relativePath). "
+                        "When proposalEditing.segments is present, import each coherent group immediately "
+                        "with segment_label and expected_proposal_sha256, or use atomic edits on the proposal. "
                         "Native file permissions and Bread MCP effect grants are separate; this does not authorize "
                         "native writes to project/capture files or ambient temporary directories. "
                         "If an exposed native tool actually fails, use its diagnostic to choose an available fallback."

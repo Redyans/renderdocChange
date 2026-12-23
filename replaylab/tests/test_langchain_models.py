@@ -134,6 +134,22 @@ def test_reasoning_effort_is_model_and_provider_specific():
 
 
 @pytest.mark.parametrize("surface", ["chat", "responses"])
+def test_lan_openai_disables_proxies_and_redirects(surface):
+    url = "http://10.0.26.27:23000/v1"
+    profile = Profile("lan", "custom-openai", "fixture", base_url=url,
+                      options={"api": surface, "trusted_http_endpoint": url})
+    model = langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})
+    try:
+        for client in (model.http_client, model.http_async_client):
+            assert not client.follow_redirects
+            assert not client.trust_env
+        assert bool(model.use_responses_api) == (surface == "responses")
+    finally:
+        model.root_client.close()
+        asyncio.run(model.root_async_client.close())
+
+
+@pytest.mark.parametrize("surface", ["chat", "responses"])
 def test_openai_explicit_reasoning_effort_reaches_request_without_rewriting_legacy_settings(surface):
     profile = Profile("test", "openai", "gpt-5.2", options={"api": surface, "reasoning_effort": "low"})
     model = langchain_models.build_chat_model(

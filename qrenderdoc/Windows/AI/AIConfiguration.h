@@ -18,6 +18,9 @@ struct Reply
 };
 
 QJsonArray providerPresets();
+bool supportsOpenAIProtocol(const QString &presetId);
+bool requiresSecureTransport(const QString &address);
+bool canApprovePrivateHttp(const QString &presetId, const QString &address);
 bool supportsImageInputOption(const QJsonObject &preset);
 bool supportsMaximumOutputTokens(const QJsonObject &preset, const QString &baseUrl);
 bool handles(const QStringList &arguments);

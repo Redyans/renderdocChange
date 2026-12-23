@@ -426,6 +426,24 @@ def _normalise_capture_list(values):
     return result
 
 
+def _local_capture_urls(mime):
+    """Accept actual local files only, preserving the order supplied by Explorer."""
+    if mime is None or not mime.hasUrls():
+        return
+    seen = set()
+    for url in mime.urls():
+        if not url.isLocalFile():
+            continue
+        path = url.toLocalFile()
+        if not path.lower().endswith(".rdc") or not os.path.isabs(path):
+            continue
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
+        if key not in seen and os.path.isfile(path) and not os.path.islink(path):
+            seen.add(key)
+            yield path
+
+
 def _project_settings_payload(project_scoped, game_id, build_id, platform,
                               api_family, asset_root):
     """Keep the internal workspace scope out of user settings updates."""
@@ -1701,6 +1719,52 @@ if HAS_QT:
             self._remove_status_widget()
             self.deleteLater()
 
+    class _CaptureList(QtWidgets.QListWidget):
+        files_received = QtCore.Signal(object)
+
+        def __init__(self, parent):
+            QtWidgets.QListWidget.__init__(self, parent)
+            self.setDragDropMode(QtWidgets.QAbstractItemView.DropOnly)
+            self.setAcceptDrops(True)
+            self.setDropIndicatorShown(False)
+            self.setToolTip(QtCore.QCoreApplication.translate(
+                TRANSLATION_CONTEXT, "Drop RDC files here or paste them with Ctrl+V."))
+            self.paste_shortcut = QtWidgets.QShortcut(QtGui.QKeySequence.Paste, self)
+            self.paste_shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            self.paste_shortcut.activated.connect(self.paste_files)
+
+        def paste_files(self):
+            if self.isEnabled():
+                clipboard = QtWidgets.QApplication.clipboard()
+                paths = list(_local_capture_urls(clipboard.mimeData()))
+                if paths:
+                    self.files_received.emit(paths)
+
+        def dragEnterEvent(self, event):
+            if self.isEnabled() and any(_local_capture_urls(event.mimeData())):
+                self.dragMoveEvent(event)
+            else:
+                event.ignore()
+
+        def dragMoveEvent(self, event):
+            if self.isEnabled() and event.possibleActions() & QtCore.Qt.CopyAction:
+                event.setDropAction(QtCore.Qt.CopyAction)
+                event.accept()
+            else:
+                event.ignore()
+
+        def dropEvent(self, event):
+            if self.isEnabled() and event.possibleActions() & QtCore.Qt.CopyAction:
+                paths = list(_local_capture_urls(event.mimeData()))
+                if paths:
+                    # Reference the originals. Never signal a move to the file manager.
+                    event.setDropAction(QtCore.Qt.CopyAction)
+                    event.accept()
+                    self.files_received.emit(paths)
+                    return
+            event.ignore()
+
+
     class NewProjectDialog(QtWidgets.QDialog):
         def __init__(self, parent=None):
             QtWidgets.QDialog.__init__(self, parent)
@@ -1747,7 +1811,8 @@ if HAS_QT:
                     TRANSLATION_CONTEXT,
                     "Initial RDC references (files remain in their original locations)"))
             root.addWidget(capture_label)
-            self.capture_list = QtWidgets.QListWidget()
+            self.capture_list = _CaptureList(self)
+            self.capture_list.files_received.connect(self._append_captures)
             self.capture_list.setSelectionMode(
                 QtWidgets.QAbstractItemView.ExtendedSelection)
             root.addWidget(self.capture_list, 1)
@@ -1808,9 +1873,14 @@ if HAS_QT:
                 QtCore.QCoreApplication.translate(
                     TRANSLATION_CONTEXT, "RenderDoc Captures (*.rdc)"))
             del unused_filter
+            self._append_captures(paths)
+
+        def _append_captures(self, paths):
+            seen = set(os.path.normcase(p) for p in self.capture_files)
             for path in paths:
                 key = os.path.normcase(os.path.abspath(path))
-                if key not in set(os.path.normcase(p) for p in self.capture_files):
+                if key not in seen:
+                    seen.add(key)
                     self.capture_files.append(os.path.abspath(path))
                     item = QtWidgets.QListWidgetItem(os.path.basename(path))
                     item.setData(QtCore.Qt.UserRole, os.path.abspath(path))
@@ -2089,10 +2159,15 @@ if HAS_QT:
                     TRANSLATION_CONTEXT, "Select a project"))
             self.project_info.setWordWrap(True)
             right_layout.addWidget(self.project_info)
-            self.capture_list = QtWidgets.QListWidget()
+            self.capture_list = _CaptureList(self)
             self.capture_list.setSelectionMode(
                 QtWidgets.QAbstractItemView.ExtendedSelection)
             self.capture_list.setViewMode(QtWidgets.QListView.IconMode)
+            self.capture_list.setMovement(QtWidgets.QListView.Static)
+            # Qt 5 resets the viewport's drop flag when changing the icon movement.
+            self.capture_list.viewport().setAcceptDrops(True)
+            self.capture_list.files_received.connect(self._add_captures)
+            self.capture_list.paste_shortcut.setContext(QtCore.Qt.WindowShortcut)
             self.capture_list.setResizeMode(QtWidgets.QListView.Adjust)
             self.capture_list.setIconSize(QtCore.QSize(144, 84))
             self.capture_list.setGridSize(QtCore.QSize(220, 150))
@@ -2112,12 +2187,14 @@ if HAS_QT:
             self.add_button = QtWidgets.QPushButton(
                 QtCore.QCoreApplication.translate(
                     TRANSLATION_CONTEXT, "Add RDC files…"))
-            self.add_button.clicked.connect(self._add_captures)
+            self.add_button.clicked.connect(lambda: self._add_captures())
             self.open_button = QtWidgets.QPushButton(
                 QtCore.QCoreApplication.translate(
                     TRANSLATION_CONTEXT, "Open Selected Frame"))
             self.open_button.clicked.connect(self._open_selected_capture)
             capture_buttons.addWidget(self.add_button)
+            capture_buttons.addWidget(QtWidgets.QLabel(QtCore.QCoreApplication.translate(
+                TRANSLATION_CONTEXT, "Drop RDC files here or paste them with Ctrl+V.")))
             capture_buttons.addStretch(1)
             capture_buttons.addWidget(self.open_button)
             right_layout.addLayout(capture_buttons)
@@ -2347,6 +2424,16 @@ if HAS_QT:
             open_action = menu.addAction(
                 QtCore.QCoreApplication.translate(
                     TRANSLATION_CONTEXT, "Open Selected Frame"))
+            analysis_tool = os.path.join(
+                QtCore.QCoreApplication.applicationDirPath(), "BreadFrames.exe")
+            analyze_action = None
+            if os.path.isfile(analysis_tool):
+                analyze_action = menu.addAction(QtCore.QCoreApplication.translate(
+                    TRANSLATION_CONTEXT, "Compare and profile selected frames…"))
+                selected = self.capture_list.selectedItems()
+                analyze_action.setEnabled(
+                    usable and item is not None and bool(selected) and
+                    all(i.data(QtCore.Qt.UserRole + 2) for i in selected))
             remove_action = menu.addAction(
                 QtCore.QCoreApplication.translate(
                     TRANSLATION_CONTEXT, "Remove from Project"))
@@ -2361,6 +2448,14 @@ if HAS_QT:
                 self.capture_list.viewport().mapToGlobal(position))
             if chosen is open_action:
                 self._open_selected_capture()
+            elif analyze_action is not None and chosen is analyze_action:
+                paths = [str(i.data(QtCore.Qt.UserRole)) for i in
+                         sorted(selected, key=self.capture_list.row)]
+                launched = QtCore.QProcess.startDetached(
+                    analysis_tool, paths, os.path.dirname(analysis_tool))
+                if not (launched[0] if isinstance(launched, tuple) else launched):
+                    self._error(QtCore.QCoreApplication.translate(
+                        TRANSLATION_CONTEXT, "Could not start BreadFrames"), analysis_tool)
             elif chosen is remove_action:
                 self._remove_selected_captures()
 
@@ -2730,20 +2825,27 @@ if HAS_QT:
                     TRANSLATION_CONTEXT,
                     "Could not update project settings"))
 
-        def _add_captures(self):
+        def _add_captures(self, paths=None):
             project = self._selected_project()
-            if not project or project.get("unavailable", False):
+            if self._busy or self._closed_notified or not project or project.get("unavailable", False):
                 return
-            paths, unused_filter = QtWidgets.QFileDialog.getOpenFileNames(
-                self, QtCore.QCoreApplication.translate(
-                    TRANSLATION_CONTEXT, "Add RenderDoc captures"), "",
-                QtCore.QCoreApplication.translate(
-                    TRANSLATION_CONTEXT, "RenderDoc Captures (*.rdc)"))
-            del unused_filter
+            if paths is None:
+                paths, unused_filter = QtWidgets.QFileDialog.getOpenFileNames(
+                    self, QtCore.QCoreApplication.translate(
+                        TRANSLATION_CONTEXT, "Add RenderDoc captures"), "",
+                    QtCore.QCoreApplication.translate(
+                        TRANSLATION_CONTEXT, "RenderDoc Captures (*.rdc)"))
+                del unused_filter
             if not paths:
                 return
             project_root = project["projectRoot"]
-            capture_paths = list(paths)
+            existing = {os.path.normcase(c["path"]) for c in project["captures"]
+                        if c["available"]}
+            capture_paths = [p for p in paths if os.path.normcase(os.path.abspath(p)) not in existing]
+            if not capture_paths:
+                self.status.setText(QtCore.QCoreApplication.translate(
+                    TRANSLATION_CONTEXT, "These RDC files are already in the project."))
+                return
 
             def _added(updated):
                 self._apply_updated_project(updated)

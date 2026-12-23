@@ -185,6 +185,24 @@ def test_non_secret_custom_agent_tuning_flags_remain_compatible(benign_argument)
     ).validate()
 
 
+@pytest.mark.parametrize("host", ["public.invalid", "10.1.2.3.example", "172.32.1.2",
+                                   "192.169.1.2", "169.254.169.254", "203.0.113.1", "[::]"])
+def test_private_http_grant_only_accepts_private_ipv4(host):
+    url = f"http://{host}/v1"
+    with pytest.raises(ConfigurationError):
+        Profile("example", "custom-openai", "fixture", base_url=url,
+                options={"trusted_http_endpoint": url}).validate()
+
+
+def test_private_http_grant_is_endpoint_and_provider_specific():
+    url = "http://10.0.26.27:23000/v1"
+    options = {"trusted_http_endpoint": url}
+    for preset, address in [("openai", url), ("custom-openai", url + "2"),
+                            ("custom-openai", url.replace("23000", "23001"))]:
+        with pytest.raises(ConfigurationError):
+            Profile("example", preset, "fixture", base_url=address, options=options).validate()
+
+
 def test_remote_plaintext_endpoint_is_rejected_but_loopback_is_allowed() -> None:
     with pytest.raises(ConfigurationError, match="must use https"):
         Profile(

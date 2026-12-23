@@ -1,6 +1,7 @@
-"""Local batch entry point. Run with BreadFrames.exe [--batch plan.json | capture.rdc]."""
+"""BreadFrames.exe [--batch plan.json | --shader-profile request.json | capture.rdc]."""
 import json
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -67,6 +68,9 @@ def collect(rd, item, folder, options, progress):
         if target == 'thumbnail':
             return dict(meta, events=[], shaders={}, warnings=['Thumbnail only'],output=None,
                         passes={},combinations={},measured=0,gpuMs=None)
+        if target == 'vulkan-static':
+            from vk_static import extract
+            return extract(cap, folder, meta, progress)
         if target != 'local':
             cap.Shutdown()
             cap = None
@@ -90,9 +94,17 @@ def collect(rd, item, folder, options, progress):
         else:
             start = time.perf_counter()
             status,controller = cap.OpenCapture(rd.ReplayOptions(),None)
+            if (not status.OK() and meta['driver'] == 'Vulkan' and
+                    status.code == rd.ResultCode.APIHardwareUnsupported):
+                from vk_static import extract
+                reason = str(status)
+                progress(reason)
+                return extract(cap, folder, meta, progress, reason)
         check(status)
         meta['openSeconds'] = time.perf_counter()-start
-        meta.update(inspect(controller,folder,dict(options,edits=item.get('edits',options.get('edits',[]))),progress))
+        meta.update(inspect(controller,folder,
+                            dict(options,edits=item.get('edits',options.get('edits',[])),target=target),
+                            progress))
         return meta
     finally:
         try:
@@ -115,7 +127,13 @@ def check(status):
 
 
 def run(plan):
-    import renderdoc as rd
+    # A replay worker must not load another installed RenderDoc capture layer.
+    # Scope this loader filter to the worker, preserving existing user filters.
+    if sys.platform == 'win32':
+        disabled = os.environ.get('VK_LOADER_LAYERS_DISABLE', '').split(',')
+        if 'VK_LAYER_RENDERDOC_Capture' not in disabled:
+            disabled.append('VK_LAYER_RENDERDOC_Capture')
+            os.environ['VK_LOADER_LAYERS_DISABLE'] = ','.join(filter(None, disabled))
     import metrics
     from report import render
     root = Path(plan['out']).resolve()
@@ -130,17 +148,36 @@ def run(plan):
         raise ValueError('Invalid image thresholds')
     results = dict(schema=1,frames=[],comparisons=[],sources=[],errors=[],maxChanged=ratio,
                    tolerance=threshold,options=options)
-    for source in plan.get('sources',[]):
+    source_files = plan.get('sources',[])
+    unity_options = options.get('unity') or {}
+    unity_files = [s for s in source_files if Path(s).suffix.lower() in ('.shader', '.compute')]
+    unity_status = 0
+    if unity_options.get('enabled') and unity_files:
+        try:
+            progress('Unity shader compilation')
+            import unity_analysis
+            results['unity'] = unity_analysis.analyze(root, unity_files, options, progress)
+            unity_status = unity_analysis.status(results['unity'])
+            if unity_status:
+                progress('Unity analysis requires review. See report.md and Unity.log.')
+        except Exception:
+            results['errors'].append('Unity shader compilation\n' + traceback.format_exc())
+    for source in source_files:
         try:
             groups = metrics.variant_groups(Path(source).read_text(encoding='utf-8-sig'))
             results['sources'].append(dict(file=source,programs=groups))
         except Exception as err:
             results['errors'].append(str(err))
-    rd.InitialiseReplay(rd.GlobalEnvironment(),[])
+    items = plan.get('frames', [])
+    if items:
+        import renderdoc as rd
+        rd.InitialiseReplay(rd.GlobalEnvironment(), [])
     try:
-        results['core'] = rd.GetVersionString()
-        items = plan.get('frames',[])
+        if items:
+            results['core'] = rd.GetVersionString()
         cached_ops = {}
+        cached_mali = {}
+        cached_rga = {}
         compiler = HERE.parent/'replaylab'/'tools'/'glslang.exe'
         for i,item in enumerate(items):
             name = 'frame-{:03d}'.format(i+1)
@@ -150,6 +187,8 @@ def run(plan):
             try:
                 f = collect(rd,item,folder,options,progress)
                 f['dir'] = name
+                if f.get('staticOnly') and item.get('edits',options.get('edits',[])):
+                    f['warnings'].append('Shader edits require replay and were not applied')
                 progress('Shader statistics')
                 for key, shader in f['shaders'].items():
                     if key not in cached_ops:
@@ -159,6 +198,60 @@ def run(plan):
                         except Exception as ex:
                             cached_ops[key] = {'unavailable':str(ex)}
                     shader['ops'] = cached_ops[key]
+                mali_options = options.get('mali', {})
+                if mali_options.get('enabled'):
+                    import mali
+                    for key, shader in f['shaders'].items():
+                        cache_key = (key, str(mali_options.get('executable', '')),
+                                     str(mali_options.get('core', '')), f.get('api', ''))
+                        cached = cached_mali.get(cache_key)
+                        if cached:
+                            result, report_source = cached
+                            if report_source:
+                                report_target = folder/'mali'/Path(report_source).name
+                                report_target.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copyfile(report_source, report_target)
+                        else:
+                            progress('Mali Offline Compiler ' + key[:48])
+                            result = mali.analyze(
+                                mali_options.get('executable', ''), folder/shader['file'],
+                                f.get('api', ''), mali_options.get('core', ''),
+                                shader.get('entry', 'main'), folder/'mali',
+                                int(mali_options.get('timeout', 120)))
+                            report_source = (folder/'mali'/result['report']
+                                             if result.get('report') else None)
+                            cached_mali[cache_key] = (result, report_source)
+                        shader['mali'] = result
+                rga_options = options.get('rga', {})
+                if rga_options.get('enabled'):
+                    import rga
+                    for key, shader in f['shaders'].items():
+                        if shader.get('entryCount', 1) > 1:
+                            shader['rga'] = dict(status='unsupported',
+                                reason='RGA offline mode cannot select a SPIR-V entry point')
+                            continue
+                        cache_key = (key, str(rga_options.get('executable', '')),
+                                     str(rga_options.get('asic', '')), f.get('api', ''))
+                        cached = cached_rga.get(cache_key)
+                        if cached:
+                            result, artifact_sources = cached
+                            for label, artifact_source in artifact_sources.items():
+                                report_target = folder/'rga'/Path(artifact_source).name
+                                report_target.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copyfile(artifact_source, report_target)
+                                result['artifacts'][label] = report_target.name
+                        else:
+                            progress('Radeon GPU Analyzer ' + key[:48])
+                            result = rga.analyze(
+                                rga_options.get('executable', ''), folder/shader['file'],
+                                f.get('api', ''), shader['stage'], rga_options.get('asic', ''),
+                                folder/'rga', int(rga_options.get('timeout', 180)))
+                            artifact_sources = {}
+                            if result.get('artifacts'):
+                                artifact_sources = {label: str(folder/'rga'/name)
+                                                    for label, name in result['artifacts'].items()}
+                            cached_rga[cache_key] = (result, artifact_sources)
+                        shader['rga'] = result
                 for edit in f.get('replacements',[]):
                     if edit.get('success'):
                         edit['delta'] = image_metrics(folder/f['output'],folder/edit['output'],threshold)
@@ -167,7 +260,8 @@ def run(plan):
                 results['frames'].append(f)
                 if i==0:
                     base = f
-                elif results['frames'][0].get('dir')=='frame-001':
+                elif (results['frames'][0].get('dir')=='frame-001'
+                      and not base.get('staticOnly') and not f.get('staticOnly')):
                     diff = dict(a=base['dir'], b=name, rows=metrics.compare(base,f),status='review')
                     if base.get('output') and f.get('output'):
                         diff['image'] = delta = image_metrics(root/base['dir']/base['output'],
@@ -186,22 +280,44 @@ def run(plan):
                 progress(error)
                 results['errors'].append(item['file']+'\n'+error)
     finally:
-        rd.ShutdownReplay()
+        if items:
+            rd.ShutdownReplay()
     write(root/'results.json',results)
     render(root,results)
     progress('Complete')
-    if results['errors'] or not (results['frames'] or results['sources']):
+    if any(f.get('replayError') for f in results['frames']):
+        progress('Vulkan replay unavailable. Static SPIR-V report only. No GPU timing.')
+    if unity_status == 1 or results['errors'] or not (results['frames'] or results['sources'] or results.get('unity')):
         return 1
     if any(not e.get('success') for f in results['frames'] for e in f.get('replacements',[])):
         return 2
     if any(d['status']=='image-fail' for d in results['comparisons']):
         return 3
-    if any(d['status']=='review' for d in results['comparisons']) or (len(items)>1 and not results['comparisons']):
+    if any(f.get('replayError') or (f.get('staticOnly') and f['warnings'])
+           for f in results['frames']):
         return 4
-    return 0
+    if any(d['status']=='review' for d in results['comparisons']) or len(results['comparisons']) < len(items)-1:
+        return 4
+    return unity_status
 
 
 def main():
+    if sys.argv[1:2] == ['--organization-performance']:
+        if len(sys.argv) != 3 or not Path(sys.argv[2]).is_absolute():
+            return 1
+        from organization_performance import run as compare_organization
+        return compare_organization(Path(sys.argv[2]))
+    if sys.argv[1:2] == ['--shader-profile']:
+        if len(sys.argv) != 3 or not Path(sys.argv[2]).is_absolute():
+            return 1
+        from shader_profile import profile
+        request = Path(sys.argv[2])
+        try:
+            result = profile(request, HERE)
+        except Exception as err:
+            result = {'error': str(err)}
+        write(request.with_name('result.json'), result)
+        return int('error' in result)
     if len(sys.argv)==3 and sys.argv[1]=='--batch':
         return run(load(sys.argv[2]))
     from panel import show

@@ -31,6 +31,9 @@
 #include "Code/ScintillaSyntax.h"
 #include "Styles/StyleData.h"
 #include "QRDInterface.h"
+#if defined(Q_OS_WIN)
+#include "MuMuDevices.h"
+#endif
 
 template <>
 rdcstr DoStringise(const TimeUnit &el)
@@ -395,6 +398,7 @@ void PersistentConfig::RemoveRemoteHost(RemoteHost host)
 void PersistentConfig::UpdateEnumeratedProtocolDevices()
 {
   rdcarray<RemoteHost> enumeratedDevices;
+  QMap<rdcstr, rdcstr> emulatorNames;
 
   rdcarray<rdcstr> protocols;
   RENDERDOC_GetSupportedDeviceProtocols(&protocols);
@@ -405,9 +409,33 @@ void PersistentConfig::UpdateEnumeratedProtocolDevices()
 
     rdcarray<rdcstr> devices = protocol->GetDevices();
 
+#if defined(Q_OS_WIN)
+    if(p == "adb")
+    {
+      const auto instances = MuMuDevices::discover();
+      if(!instances.isEmpty())
+      {
+        auto serials = [&devices]() {
+          QStringList list;
+          for(const rdcstr &device : devices)
+            list << QString(device);
+          return list;
+        };
+        const SDObject *sdk = RENDERDOC_GetConfigSetting("Android.SDKDirPath");
+        if(MuMuDevices::connectMissing(instances, serials(), sdk ? QString(sdk->AsString()) : QString()))
+          devices = protocol->GetDevices();
+        const auto names = MuMuDevices::labels(instances, serials());
+        for(auto it = names.constBegin(); it != names.constEnd(); ++it)
+          emulatorNames[rdcstr("adb://") + rdcstr(it.key())] = rdcstr(it.value());
+      }
+    }
+#endif
+
     for(const rdcstr &d : devices)
     {
       RemoteHost newhost(protocol->GetProtocolName() + "://" + d);
+      if(emulatorNames.contains(newhost.Hostname()) && emulatorNames.value(newhost.Hostname()).empty())
+        continue;
       enumeratedDevices.push_back(newhost);
     }
   }
@@ -431,7 +459,10 @@ void PersistentConfig::UpdateEnumeratedProtocolDevices()
     if(oldHosts.contains(host.Hostname()))
       host = oldHosts.take(host.Hostname());
 
-    host.SetFriendlyName(host.Protocol()->GetFriendlyName(host.Hostname()));
+    rdcstr friendly = host.Protocol()->GetFriendlyName(host.Hostname());
+    if(emulatorNames.contains(host.Hostname()))
+      friendly = emulatorNames.value(host.Hostname()) + " - " + friendly;
+    host.SetFriendlyName(friendly);
     // Just a command to display in the GUI and allow Launch() to be called.
     host.SetRunCommand("Automatically handled");
     RemoteHostList.push_back(host);

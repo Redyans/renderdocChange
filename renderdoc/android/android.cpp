@@ -413,11 +413,9 @@ Process::ProcessResult ListPackages(const rdcstr &deviceID, const rdcstr &parame
   return result;
 }
 
-RDResult InstallRenderDocServer(const rdcstr &deviceID)
+RDResult InstallRenderDocServer(const rdcstr &deviceID, rdcarray<ABI> abis)
 {
   ResultCode result = ResultCode::Succeeded;
-
-  rdcarray<ABI> abis = GetSupportedABIs(deviceID);
 
   if(abis.empty())
   {
@@ -481,18 +479,9 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
 
   if(apksFolder.empty())
   {
-#if RENDERDOC_OFFICIAL_BUILD
     RETURN_ERROR_RESULT(ResultCode::AndroidAPKFolderNotFound,
-                        "BreadUltra APK not found. Your build of BreadUltra may be incomplete.\n"
-                        "Check that your device is ARM based, other ABIs are not supported.");
-#else
-    RETURN_ERROR_RESULT(ResultCode::AndroidAPKFolderNotFound,
-                        "BreadUltra APK not found. Your build of BreadUltra is incomplete.\n"
-                        "If this is a development build, consult the documentation for building "
-                        "the Android package.\n"
-                        "If this is a release build check that your device is ARM based, other "
-                        "ABIs are not supported.");
-#endif
+                        "Missing Android helper %s.apk. Check the plugins/android directory.",
+                        apk.c_str());
   }
 
   // install the best ABI first, so that for arm64 only devices we can know by the time we go to
@@ -504,9 +493,10 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
   {
     apk = apksFolder;
 
-    int abiSuffix = apk.find(suff);
+    // Only rewrite the ABI-specific build directory, never a user's parent folder.
+    int abiSuffix = apk.find("build-android-" + suff + "/bin/");
     if(abiSuffix >= 0)
-      apk.replace(abiSuffix, suff.size(), GetPlainABIName(abi));
+      apk.replace(abiSuffix + strlen("build-android-"), suff.size(), GetPlainABIName(abi));
 
     apk += GetRenderDocPackageForABI(abi) + ".apk";
 
@@ -602,7 +592,7 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
     }
   }
 
-  // Ensure installation succeeded. We should have as many lines as abis we installed
+  // A native server and an ARM translation helper can coexist on an emulator.
   Process::ProcessResult adbCheck = ListPackages(deviceID, RENDERDOC_ANDROID_PACKAGE_BASE);
 
   if(adbCheck.strStdout.empty())
@@ -610,11 +600,6 @@ RDResult InstallRenderDocServer(const rdcstr &deviceID)
     RETURN_ERROR_RESULT(ResultCode::AndroidAPKInstallFailed, "Couldn't install APK(s). stderr: %s",
                         adbCheck.strStderror.c_str());
   }
-
-  size_t lines = adbCheck.strStdout.find('\n') == -1 ? 1 : 2;
-
-  if(lines != abis.size())
-    RDCWARN("Installation of some apks failed!");
 
   return result;
 }
@@ -1259,7 +1244,7 @@ struct AndroidController : public IDeviceProtocolHandler
       if(!installedOK)
       {
         // InstallAPK uses an in-place update. Preserve helper data and storage consent.
-        result = Android::InstallRenderDocServer(deviceID);
+        result = Android::InstallRenderDocServer(deviceID, abis);
         if(result != ResultCode::Succeeded && result != ResultCode::AndroidGrantPermissionsFailed &&
            result != ResultCode::AndroidAPKVerifyFailed)
         {
@@ -1486,7 +1471,6 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       // set up environment variables for the package, and point to ourselves for vulkan and GLES
       // layers
       rdcstr installedABI = Android::DetermineInstalledABI(m_deviceID, packageName);
-
       Android::ABI abi = Android::ABI::unknown;
 
       if(installedABI == "null" || installedABI.empty())
@@ -1504,6 +1488,21 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       else
       {
         abi = Android::GetABI(installedABI);
+        // On a native-bridge emulator Android loads the graphics layer in the
+        // host ISA, even when the application's own libraries are translated.
+        if(abi == Android::ABI::arm64_v8a || abi == Android::ABI::armeabi_v7a)
+        {
+          const bool wide = abi == Android::ABI::arm64_v8a;
+          rdcstr isa = Android::adbExecCommand(m_deviceID, wide ? "shell getprop ro.dalvik.vm.isa.arm64"
+                                                               : "shell getprop ro.dalvik.vm.isa.arm")
+                           .strStdout.trimmed();
+          if((wide && isa == "x86_64") || (!wide && isa == "x86"))
+          {
+            RDCLOG("Android translated app %s uses native graphics ABI %s", installedABI.c_str(),
+                   isa.c_str());
+            abi = Android::GetABI(isa);
+          }
+        }
       }
 
       rdcstr layerPackage = GetRenderDocPackageForABI(abi);

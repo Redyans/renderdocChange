@@ -10693,7 +10693,7 @@ def begin_shader_workspace_organization(
     texture/pipeline hints are fetched only when explicitly requested; their
     availability is diagnostic and does not gate draft creation.
     ``agent_file_name`` optionally copies the complete current proposal into
-    this run's owned Agent directory for local editing and one ``source_file``
+    this run's owned Agent directory for local editing and ``source_file``
     import. A reused draft copies its current proposal, including prior edits.
     The copy's hash is the import CAS; copying does not mean the Agent read it.
     This task must read the current proposal before its first edit. Source reads
@@ -10754,6 +10754,15 @@ def begin_shader_workspace_organization(
             review_snapshot = source_snapshot(str(result["workspacePath"]), str(result["organizationId"]))
             if review_snapshot["sourceSha256"] != result["proposalSourceSha256"]:
                 raise RuntimeError("proposal changed before collecting source review facts")
+            from .shader_workspace.organization_segments import describe
+            progress = describe(Path(result["workspacePath"]).resolve(), Path(result["proposalSourcePath"]),
+                                result["baselineSourceSha256"], result["proposalSourceSha256"],
+                                review_snapshot["baselineSourcePath"])
+            if progress:
+                result["proposalEditing"]["segments"] = progress
+                emit_console_event("shader", "info",
+                    "Shader · %d lines · %d saved batches" % (progress["lines"], progress["savedBatches"]),
+                    phase="organization", code="shader.organization.progress")
             result["sourceReviewScope"] = source_scope_catalog(review_snapshot)
         except Exception as error:
             # The durable draft is still usable; an unsupported scope inventory
@@ -11697,6 +11706,13 @@ def finish_shader_workspace_organization(
             if payload["delivery"]["sourceDeliveryComplete"] and not payload["delivery"]["metadataComplete"]:
                 payload["delivery"].update(complete=False, nextAction="complete-resource-naming-without-recompiling",
                                           recompileRequired=False)
+        if validated_final:
+            try:
+                from .shader_workspace.organization_segments import performance
+                payload["performance"] = performance(
+                    Path(workspace_path), organization_id, finished["finalBinding"]["sourceSha256"])
+            except Exception as error:
+                payload["performance"] = {"status": "unavailable", "reason": str(error)[:400]}
         return _ok(payload)
     except Exception as error:
         response = json.loads(_shader_err(error, "organization-finish"))
@@ -12572,6 +12588,7 @@ def write_shader_workspace_organization_file(
     source_file: str = "",
     expected_canonical_sha256: str = "",
     edits: list[dict[str, str]] | None = None,
+    segment_label: str = "",
 ) -> str:
     """Write the current shader draft, analysis or Mermaid flowchart.
 
@@ -12580,8 +12597,11 @@ def write_shader_workspace_organization_file(
     the current proposal hash. ``content`` supports a genuine whole-file
     replacement. ``source_file`` accepts only this run's owned Agent working
     files, not arbitrary filesystem paths. Draft text edits do not use the
-    restructure tool's static semantic/extraction analysis and may save an
-    incomplete working draft; they do not compile, validate ABI or apply replay.
+    restructure tool's static semantic/extraction analysis. For large programs
+    (1000 lines or 64 KiB), or with a short segment_label, save each coherent
+    change against expected_proposal_sha256. The whole candidate must pass a
+    compile preflight before replacing the draft. Correct diagnostics and retry
+    with the unchanged hash after rejection. No ABI validation or replay apply.
 
     `kind` is `proposal`, `analysis` or `flowchart`. Explanatory artifacts may
     also be written after closing the session: they are bound to the current
@@ -12595,7 +12615,7 @@ def write_shader_workspace_organization_file(
     derived sidecar without accepting stale or concurrent document edits.
     `expected_source_sha256` optionally checks that observed Source. A proposal write may include the SHA-256
     of the bytes read earlier to reject a stale overwrite. This call saves the
-    draft; it does not compile, judge readability or alter replay.
+    draft; ordinary small drafts may still be incomplete.
     Instead of embedding the entire text in ``content``, ``source_file`` may
     import a UTF-8 working file from this run's Agent directory. For proposal
     drafts, ``edits=[{"old_text": "...", "new_text": "..."}]`` avoids resending
@@ -12604,8 +12624,7 @@ def write_shader_workspace_organization_file(
     order and all are saved together only if every edit succeeds. Include
     enough surrounding text to distinguish repeated calculations. Use exactly
     one input: content, source_file or edits. The same current proposal/source
-    guards and final publication checks apply; text edits do not judge
-    algorithms or require compile/ABI checks.
+    guards and final publication checks apply.
     """
 
     try:
@@ -12619,6 +12638,9 @@ def write_shader_workspace_organization_file(
         selected = _ORGANIZATION_FILE_KINDS.get(selected_kind)
         if selected is None:
             raise ValueError("kind must be proposal, analysis or flowchart")
+        if segment_label and (selected_kind != "proposal" or len(segment_label) > 80
+                              or not segment_label.strip() or not segment_label.isprintable()):
+            raise ValueError("segment_label must be a short proposal label of at most 80 characters")
         if edits is not None and selected_kind != "proposal":
             raise ValueError("edits apply only to proposal drafts")
         if edits is not None and not expected_proposal_sha256:
@@ -12733,7 +12755,24 @@ def write_shader_workspace_organization_file(
                 source_path, _WORKSPACE_FILE_MAX_BYTES, "workspace Source") != source_binding["sourceSha256"]:
             raise RuntimeError("workspace Source changed before explanation write")
         canonical_publication = None
+        segment = None
         if source_binding is None:
+            if selected_kind == "proposal":
+                from .shader_workspace import organization_segments
+                try:
+                    segment = organization_segments.verify(
+                        _shader_workspace_service(), root, session, target, previous_proposal_sha256,
+                        data, segment_label, expected_proposal_sha256)
+                except Exception as error:
+                    rejection = json.loads(_shader_err(error, "organization-segment-check"))
+                    emit_console_event("shader", "warning", "Shader · batch rejected · proposal preserved",
+                                       phase="organization", code="shader.organization.rejected")
+                    rejection.update(ok=False, applied=False, draftPreserved=True,
+                                     previousProposalSha256=previous_proposal_sha256,
+                                     nextAction="Correct the rejected changes, verify the current hash and retry only this batch.")
+                    return _ok(rejection)
+                if segment:
+                    manager.authorize_edit(str(root), organization)
             if selected_kind == "proposal" and _bounded_file_sha256(
                     target, limit, "organization proposal") != previous_proposal_sha256:
                 raise RuntimeError("proposal changed before draft write")
@@ -12766,6 +12805,15 @@ def write_shader_workspace_organization_file(
         }
         if selected_kind == "proposal":
             result["proposalEditing"] = _proposal_editing_capabilities(result["sha256"])
+            if segment:
+                result["proposalEditing"]["segments"] = organization_segments.summary(segment, data)
+                emit_console_event("shader", "info", "Shader · #%d · %s · %s ✓" % (
+                    segment["count"], segment["recent"][-1], segment["compiler"]),
+                    phase="organization", code="shader.organization.saved")
+                try:
+                    organization_segments.save_progress(root, target, segment)
+                except Exception as error:
+                    result["segmentProgressWarning"] = str(error)[:300]
             try:
                 from .shader_organization_review import source_snapshot
                 observation_snapshot = source_snapshot(str(root), organization)

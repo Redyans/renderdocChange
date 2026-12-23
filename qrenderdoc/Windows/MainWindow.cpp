@@ -68,6 +68,7 @@
 #include "Windows/Dialogs/CaptureDialog.h"
 #include "Windows/Dialogs/CrashDialog.h"
 #include "Windows/Dialogs/ExtensionManager.h"
+#include "Code/LiveCaptureDirectory.h"
 #include "Windows/Dialogs/LiveCapture.h"
 #include "Windows/Dialogs/RemoteManager.h"
 #include "Windows/Dialogs/SettingsDialog.h"
@@ -171,6 +172,7 @@ MainWindow::MainWindow(ICaptureContext &ctx) : QMainWindow(NULL), ui(new Ui::Mai
   QObject::connect(ui->menu_Tools, &QMenu::aboutToShow, this, &MainWindow::updateToolsMenuOptions);
 
 #if defined(Q_OS_WIN)
+  // i18n-ignore: file name of the co-located frame analysis executable.
   const QString analysisTool = QCoreApplication::applicationDirPath() + lit("/BreadFrames.exe");
   if(QFileInfo::exists(analysisTool))
   {
@@ -1133,11 +1135,25 @@ void MainWindow::OpenCaptureConfigFile(const QString &filename, bool exe)
   ToolWindowManager::raiseToolWindow(capDialog->Widget());
 }
 
-QString MainWindow::GetSavePath(QString title, QString filter)
+QString MainWindow::GetSavePath(QString title, QString filter, QString captureTarget)
 {
   QString dir;
 
-  if(!m_Ctx.Config().DefaultCaptureSaveDirectory.isEmpty())
+  // Opened live captures also reach this dialog through Save As or close.
+  if(captureTarget.isEmpty() && filter.isEmpty() && m_Ctx.IsCaptureLoaded())
+  {
+    const QString current = m_Ctx.GetCaptureFilename();
+    for(const LiveCapture *live : m_LiveCaptures)
+    {
+      captureTarget = live->captureTargetForPath(current);
+      if(!captureTarget.isEmpty())
+        break;
+    }
+  }
+  if(!captureTarget.isEmpty())
+    dir = LiveCaptureDirectory(QCoreApplication::applicationDirPath(), captureTarget);
+
+  if(dir.isEmpty() && !m_Ctx.Config().DefaultCaptureSaveDirectory.isEmpty())
   {
     if(m_LastSaveCapturePath.isEmpty())
       dir = m_Ctx.Config().DefaultCaptureSaveDirectory;

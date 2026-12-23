@@ -604,7 +604,7 @@ void LiveCapture::saveCapture_triggered()
   }
   else
   {
-    QString path = m_Main->GetSavePath(tr("Save All Captures As"));
+    QString path = m_Main->GetSavePath(tr("Save All Captures As"), QString(), m_Target);
 
     if(!path.isEmpty())
     {
@@ -1093,7 +1093,7 @@ bool LiveCapture::saveCapture(Capture *cap, QString path)
 
   if(path.isEmpty())
   {
-    path = m_Main->GetSavePath();
+    path = m_Main->GetSavePath(QString(), QString(), m_Target);
 
     if(path.isEmpty())
       return false;
@@ -1260,6 +1260,14 @@ void LiveCapture::cleanItems()
     delete cap;
   }
   ui->captures->clear();
+}
+
+QString LiveCapture::captureTargetForPath(const QString &path) const
+{
+  for(const Capture *cap : m_Captures)
+    if(cap->path == path)
+      return m_Target;
+  return QString();
 }
 
 void LiveCapture::fileSaved(QString from, QString to)

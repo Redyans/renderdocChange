@@ -147,6 +147,13 @@ public:
   void SetDurationColumnVisible(bool show) override;
   void SetAnnotationColumnVisible(bool show) override;
 
+  // Draw and dispatch timing from the current replay, or -1 when unavailable.
+  double EventMilliseconds(uint32_t eid) const;
+  double EventPercent(uint32_t eid) const;
+  QString TimingDevice() const { return m_TimingDevice; }
+  void RequestGpuTimes();
+  Q_SIGNAL void gpuTimingsChanged();
+
   // ICaptureViewer
   void OnCaptureLoaded() override;
   void OnCaptureClosed() override;
@@ -207,6 +214,12 @@ private slots:
   void location_keyPress(QKeyEvent *e);
 
 private:
+  void UpdateTimingLayout();
+  void PopulateTimingMenu();
+  QString m_TimingDevice;
+  bool m_TimingPending = false;
+  uint64_t m_TimingGeneration = 0;
+
   void ExpandNode(QModelIndex idx);
 
   bool SelectEvent(uint32_t eventId);

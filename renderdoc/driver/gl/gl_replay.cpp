@@ -1883,6 +1883,7 @@ RDResult GLReplay::ReadLogInitialisation(RDCFile *rdc, bool storeStructuredBuffe
 {
   InvalidateLiveForward();
   m_LiveForwardScanned = m_LiveForwardCaptureSafe = false;
+  m_LiveForwardStopChunk = ~size_t(0);
   m_LiveForwardReason.clear();
   MakeCurrentReplayContext(&m_ReplayCtx);
   return m_pDriver->ReadLogInitialisation(rdc, storeStructuredBuffers);
@@ -1908,6 +1909,17 @@ bool GLLiveForwardCallSupported(GLChunk type)
   // a texture subimage or framebuffer copy is emphatically NOT immutable-content evidence.
   switch(type)
   {
+    // Resident texture and indexed output state. These commands still execute in order.
+    case GLChunk::glActiveTexture:
+    case GLChunk::glTexParameteri:
+    case GLChunk::glColorMaski:
+    case GLChunk::glBlendFuncSeparatei:
+    case GLChunk::glBlendEquationSeparatei:
+    // These serialisers map, copy the captured bytes and unmap within a single chunk.
+    // Discards also modify content. None of these are evidence of immutable storage.
+    case GLChunk::glUnmapBuffer:
+    case GLChunk::glFlushMappedBufferRange:
+    case GLChunk::glInvalidateFramebuffer:
     case GLChunk::glVertexAttribPointer:
     case GLChunk::glVertexAttribPointerARB:
     case GLChunk::glVertexArrayVertexAttribOffsetEXT:
@@ -2147,10 +2159,11 @@ bool GLLiveForwardTerminalPresent(const SDFile &file, size_t index)
   }
 }
 
-bool GLLiveForwardEventBoundary(const rdcarray<APIEvent> &events, uint32_t eventId)
+bool GLLiveForwardEventBoundary(const rdcarray<APIEvent> &events, uint32_t eventId,
+                                size_t stopChunk = ~size_t(0))
 {
   if(eventId == 0 || uint64_t(eventId) + 1 >= events.size() || events[eventId].eventId != eventId ||
-     events[eventId + 1].eventId != eventId + 1 ||
+     events[eventId].chunkIndex >= stopChunk || events[eventId + 1].eventId != eventId + 1 ||
      events[eventId + 1].fileOffset <= events[eventId].fileOffset)
     return false;
   if(eventId > 1 && (events[eventId - 1].eventId != eventId - 1 ||
@@ -2196,6 +2209,14 @@ bool GLReplay::PrepareLiveForward()
         return reject("captureContextSwitch");
       continue;
     }
+    // Never resume into or beyond a synchronization call. A late
+    // wait/fence need not disqualify earlier draws. Continue checking the
+    // whole frame for context switches, storage changes and every other unsupported call.
+    if(type == GLChunk::glClientWaitSync || type == GLChunk::glFenceSync)
+    {
+      m_LiveForwardStopChunk = RDCMIN(m_LiveForwardStopChunk, index);
+      continue;
+    }
     if(!GLLiveForwardCallSupported(type))
       return reject("unsupportedFrameCall:" +
                     rdcstr(m_pDriver->GetChunkName(chunk->metadata.chunkID)));
@@ -2210,7 +2231,8 @@ bool GLReplay::PrepareLiveForward()
   {
     const GLResource resource = manager->GetResource(description.resourceId, true);
     if(resource.Namespace == eResQuery || resource.Namespace == eResFeedback ||
-       resource.Namespace == eResSync || resource.Namespace == eResExternalMemory ||
+       (resource.Namespace == eResSync && m_LiveForwardStopChunk == ~size_t(0)) ||
+       resource.Namespace == eResExternalMemory ||
        resource.Namespace == eResExternalSemaphore)
       return reject("queryFeedbackOrExternalObject");
   }
@@ -2221,7 +2243,7 @@ bool GLReplay::PrepareLiveForward()
 
 bool GLReplay::LiveForwardEndpoint(uint32_t eventId) const
 {
-  if(!GLLiveForwardEventBoundary(m_pDriver->m_Events, eventId))
+  if(!GLLiveForwardEventBoundary(m_pDriver->m_Events, eventId, m_LiveForwardStopChunk))
     return false;
   const ActionDescription *action = m_pDriver->GetAction(eventId);
   return action &&
@@ -2235,14 +2257,19 @@ void GLReplay::ReplayLog(uint32_t endEventID, ReplayLogType replayType)
   PerformanceTimer liveTimer;
   const bool liveEnabled = Process::GetEnvVariable("RENDERDOC_GL_ENABLE_LIVE_FORWARD") != "0";
   const uint32_t previousEvent = m_LiveForward.event;
-  const bool ordinaryRoot = GLLiveForwardOrdinaryRoot(replayType, m_ReplayCheckpointBypass,
-                                                      m_ReplayCheckpointNaturalReference) &&
-                            !m_pDriver->m_FetchCounters && !m_pDriver->m_ActiveFeedback &&
-                            !m_pDriver->m_WasActiveFeedback && !m_pDriver->m_ActiveConditional;
-  const bool pendingTarget = replayType == eReplay_OnlyDraw &&
+  const bool cleanState = !m_pDriver->m_FetchCounters && !m_pDriver->m_ActiveFeedback &&
+                          !m_pDriver->m_WasActiveFeedback && !m_pDriver->m_ActiveConditional &&
+                          !m_CheckpointTextureAnalysis && !m_EventShaderPreviousState;
+  const bool ordinaryRoot = cleanState && GLLiveForwardOrdinaryRoot(
+      replayType, m_ReplayCheckpointBypass, m_ReplayCheckpointNaturalReference);
+  // A natural timing sample must run from the start. Only its completed, unmodified draw
+  // may seed the next request. Force, analysis and event overrides set bypass alone.
+  const bool referenceRoot = cleanState && replayType == eReplay_WithoutDraw &&
+                             m_ReplayCheckpointBypass && m_ReplayCheckpointNaturalReference;
+  const bool pendingTarget = cleanState && replayType == eReplay_OnlyDraw &&
                              m_LiveForward.pendingTarget == endEventID &&
-                             !m_pDriver->m_FetchCounters;
-  const bool safeEndpoint = liveEnabled && (ordinaryRoot || pendingTarget) &&
+                             m_ReplayCheckpointBypass == m_ReplayCheckpointNaturalReference;
+  const bool safeEndpoint = liveEnabled && (ordinaryRoot || referenceRoot || pendingTarget) &&
                             PrepareLiveForward() && LiveForwardEndpoint(endEventID);
   const bool liveForward = ordinaryRoot && safeEndpoint && m_LiveForward.CanAdvance(endEventID);
   const bool textureTarget =
@@ -2269,7 +2296,7 @@ void GLReplay::ReplayLog(uint32_t endEventID, ReplayLogType replayType)
     ResetCheckpointTextureLineage();
   m_CheckpointTexturePendingTarget = 0;
   // Any other entry (including force/analysis) consumes the old provenance. A successful
-  // ordinary root arms a new target only after its complete prefix has actually executed.
+  // ordinary or natural reference root arms a target only after executing its entire prefix.
   m_LiveForward.Invalidate();
   // No buffer version proof survives a separate replay/analysis/OnlyDraw call. A successful checkpoint
   // restore below establishes a fresh lineage; scoped reset also covers errors and early returns.
@@ -2347,7 +2374,7 @@ void GLReplay::ReplayLog(uint32_t endEventID, ReplayLogType replayType)
   keepTextureVersions = trackTextures && replaySucceeded;
   if(keepTextureVersions && ordinaryRoot)
     m_CheckpointTexturePendingTarget = endEventID;
-  if(ordinaryRoot && safeEndpoint && replaySucceeded)
+  if((ordinaryRoot || referenceRoot) && safeEndpoint && replaySucceeded)
     m_LiveForward.Arm(endEventID);
   else if(pendingTarget && safeEndpoint)
   {
@@ -8323,7 +8350,11 @@ TEST_CASE("OpenGL live forward cannot start or finish within a shared multi-draw
   {
     events[i].eventId = i;
     events[i].fileOffset = i * 10;
+    events[i].chunkIndex = 100 + i;
   }
+  CHECK(GLLiveForwardEventBoundary(events, 3, 104));
+  CHECK_FALSE(GLLiveForwardEventBoundary(events, 4, 104));
+  CHECK_FALSE(GLLiveForwardEventBoundary(events, 5, 104));
   CHECK(GLLiveForwardEventBoundary(events, 1));
   CHECK(GLLiveForwardEventBoundary(events, 4));
   CHECK_FALSE(GLLiveForwardEventBoundary(events, 0));
@@ -8345,14 +8376,19 @@ TEST_CASE("OpenGL and GLES live forward reject hidden execution context and futu
                        GLChunk::glClear, GLChunk::glMemoryBarrier, GLChunk::glNamedBufferSubData,
                        GLChunk::glTexSubImage2D, GLChunk::glCopyImageSubData,
                        GLChunk::glClearBufferSubData, GLChunk::glFramebufferTextureLayer,
-                       GLChunk::glVertexAttribPointer, GLChunk::glVertexAttribIFormat})
+                       GLChunk::glTexParameteri, GLChunk::glActiveTexture, GLChunk::glColorMaski,
+                       GLChunk::glBlendFuncSeparatei, GLChunk::glBlendEquationSeparatei,
+                       GLChunk::glUnmapBuffer, GLChunk::glFlushMappedBufferRange,
+                       GLChunk::glInvalidateFramebuffer, GLChunk::glVertexAttribPointer,
+                       GLChunk::glVertexAttribIFormat})
     CHECK(GLLiveForwardCallSupported(chunk));
   for(GLChunk chunk :
       {GLChunk::glBeginQuery, GLChunk::glEndQuery, GLChunk::glBeginConditionalRender,
        GLChunk::glEndConditionalRender, GLChunk::glBeginTransformFeedback,
        GLChunk::glEndTransformFeedback, GLChunk::glFenceSync, GLChunk::glWaitSync,
        GLChunk::MakeContextCurrent, GLChunk::ImplicitThreadSwitch, GLChunk::ContextConfiguration,
-       GLChunk::glNamedBufferStorage, GLChunk::glTextureView, GLChunk(~0U)})
+       GLChunk::glClientWaitSync, GLChunk::glNamedBufferStorage, GLChunk::glTextureView,
+       GLChunk(~0U)})
     CHECK_FALSE(GLLiveForwardCallSupported(chunk));
 }
 

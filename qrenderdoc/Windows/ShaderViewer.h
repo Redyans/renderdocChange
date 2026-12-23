@@ -50,6 +50,7 @@ class QComboBox;
 class QTimer;
 class QTextEdit;
 class QToolButton;
+class ShaderPerformance;
 
 // from Scintilla
 typedef intptr_t sptr_t;
@@ -307,6 +308,7 @@ private:
   // A pipeline publication may be replaced on navigation or replay refresh. A shader window
   // outlives that publication; queued disassembly work shares this immutable owned snapshot.
   std::shared_ptr<const ShaderReflection> m_ShaderDetails;
+  ShaderPerformance *m_Performance = NULL;
   bool m_CustomShader = false;
   bool m_ExplanatoryMode = false;
   rdcstr m_ExplanatoryReason;

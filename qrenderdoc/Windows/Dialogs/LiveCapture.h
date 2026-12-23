@@ -97,6 +97,7 @@ public:
   const QString &hostname() { return m_Hostname; }
   void cleanItems();
   void fileSaved(QString from, QString to);
+  QString captureTargetForPath(const QString &path) const;
   int unsavedCaptureCount();
   bool checkAllowClose(int totalUnsavedCaptures, bool &noToAll);
 

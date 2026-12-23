@@ -144,7 +144,15 @@ rdcarray<ABI> GetSupportedABIs(const rdcstr &deviceID)
       return {ABI::armeabi_v7a, ABI::arm64_v8a};
     }
     case ABI::armeabi_v7a: return {ABI::armeabi_v7a};
-    case ABI::x86_64: return {ABI::x86, ABI::x86_64};
+    case ABI::x86_64:
+    {
+      // Translated ARM ABIs are not candidates for the native remote server.
+      rdcstr list = adbExecCommand(deviceID, "shell getprop ro.product.cpu.abilist").strStdout.trimmed();
+      list = "," + list + ",";
+      if(list.contains(",x86_64,") && !list.contains(",x86,"))
+        return {ABI::x86_64};
+      return {ABI::x86, ABI::x86_64};
+    }
     case ABI::x86: return {ABI::x86};
     default: break;
   }

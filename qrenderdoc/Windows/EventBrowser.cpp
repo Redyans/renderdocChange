@@ -45,6 +45,7 @@
 #include <QStylePainter>
 #include <QTextEdit>
 #include <QTimer>
+#include <memory>
 #include "Code/QRDUtils.h"
 #include "Code/CaptureContext.h"
 #include "Code/ReplayLab/ReplayLabIntegration.h"
@@ -83,6 +84,8 @@ struct EventBrowserPersistentStorage : public CustomPersistentStorage
     settings[lit("version")] = LatestVersion;
 
     settings[lit("current")] = CurrentFilter;
+    // i18n-ignore: persisted Event Browser preference key.
+    settings[lit("autoGpuTiming")] = AutoGpuTiming;
 
     QVariantList filters;
     for(const QPair<QString, QString> &f : SavedFilters)
@@ -98,6 +101,8 @@ struct EventBrowserPersistentStorage : public CustomPersistentStorage
     QVariantMap settings = v.toMap();
 
     int loadedVersion = settings[lit("version")].toInt();
+    // i18n-ignore: persisted Event Browser preference key.
+    AutoGpuTiming = settings.value(lit("autoGpuTiming"), false).toBool();
 
     QVariant current = settings[lit("current")];
     if(current.isValid() && current.type() == QVariant::String)
@@ -233,6 +238,7 @@ struct EventBrowserPersistentStorage : public CustomPersistentStorage
   static const int LatestVersion = 3;
   int version;
   QString CurrentFilter;
+  bool AutoGpuTiming = false;
   QList<QPair<QString, QString>> SavedFilters;
 };
 
@@ -245,6 +251,8 @@ enum
   COL_ACTION,
   COL_DURATION,
   COL_ANNOTATION,
+  COL_GPU_MS,
+  COL_GPU_PERCENT,
   COL_COUNT,
 };
 
@@ -265,6 +273,11 @@ static uint32_t GetSelectedEID(QModelIndex idx)
 static uint32_t GetEffectiveEID(QModelIndex idx)
 {
   return idx.data(ROLE_EFFECTIVE_EID).toUInt();
+}
+
+static QString GpuNumber(double value)
+{
+  return QString::number(value, 'f', value < 0.001 ? 6 : value < 0.1 ? 4 : 3);
 }
 
 struct EventItemModel : public QAbstractItemModel
@@ -315,6 +328,9 @@ public:
     m_Actions.clear();
     m_Chunks.clear();
     m_Times.clear();
+    m_GroupSeconds.clear();
+    m_Hotspots.clear();
+    m_TimedActions = m_TotalActions = 0;
 
     if(captureAvailable && !m_Ctx.CurRootActions().empty())
       m_Nodes[0] = CreateActionNode(NULL);
@@ -390,40 +406,47 @@ public:
   rdcstr GetAnnotationPath() { return m_AnnotationPath; }
 
   bool HasTimes() { return !m_Times.empty(); }
-  void SetTimes(const rdcarray<CounterResult> &times)
-  {
-    // set all times for events to -1.0
-    m_Times.fill(m_Actions.size() + 1, -1.0);
+  const QVector<uint32_t> &Hotspots() const { return m_Hotspots; }
+  int TimedActions() const { return m_TimedActions; }
+  int TotalActions() const { return m_TotalActions; }
 
-    // fill in the actual times
+  double WorkSeconds(uint32_t eid) const
+  {
+    if(eid == 0)
+      return m_GroupSeconds.value(0, -1.0);
+    if(eid >= m_Times.size() || eid >= m_Actions.size() || !m_Actions[eid])
+      return -1.0;
+    const ActionDescription &action = *m_Actions[eid];
+    if(action.eventId != eid)
+      return -1.0;
+    if(!action.children.empty())
+      return m_GroupSeconds.value(eid, -1.0);
+    return IsGpuWork(action) ? m_Times[eid] : -1.0;
+  }
+
+  double WorkPercent(uint32_t eid) const
+  {
+    const double total = WorkSeconds(0);
+    const double secs = WorkSeconds(eid);
+    return total > 0.0 && secs > 0.0 ? 100.0 * secs / total : -1.0;
+  }
+
+  void SetTimes(const rdcarray<CounterResult> &times, uint32_t width)
+  {
+    m_Times.fill(m_Actions.size() + 1, -1.0);
+    m_GroupSeconds.clear();
+    m_Hotspots.clear();
+    m_TimedActions = m_TotalActions = 0;
     for(const CounterResult &r : times)
     {
-      if(r.eventId < m_Times.size())
-      {
-        m_Times[r.eventId] = r.value.d;
-      }
+      if(r.counter != GPUCounter::EventGPUDuration || r.eventId >= m_Actions.size())
+        continue;
+      const double seconds = width == 4 ? double(r.value.f) : r.value.d;
+      // Match BreadFrames' validity rules for zero, invalid and wrapped timestamps.
+      if(qIsFinite(seconds) && seconds > 0.0 && seconds < 60.0)
+        m_Times[r.eventId] = seconds;
     }
-
-    // iterate nodes in reverse order, because parent nodes will always be before children
-    // so we know we'll have the results
-    QList<uint32_t> nodeEIDs = m_Nodes.keys();
-    // calculate fake marker durations last, as they have higher eventIds even as parents so are
-    // out of order. Normal markers do not have this problem
-    QList<uint32_t> fakeMarkers;
-    for(auto it = nodeEIDs.rbegin(); it != nodeEIDs.rend(); it++)
-    {
-      if(m_Nodes[*it].action && m_Nodes[*it].action->IsFakeMarker())
-        fakeMarkers.push_back(*it);
-      else
-        CalculateTotalDuration(m_Nodes[*it]);
-    }
-
-    for(uint32_t markerEID : fakeMarkers)
-      CalculateTotalDuration(m_Nodes[markerEID]);
-
-    // if we had fake markers recalculate the root node for the frame
-    if(!fakeMarkers.empty())
-      CalculateTotalDuration(m_Nodes[0]);
+    AccumulateTimes(0, m_Ctx.CurRootActions());
 
     // Qt's item model kind of sucks and doesn't have a good way to say "all data in this column has
     // changed" let alone "all data has changed". dataChanged() is limited to only a group of model
@@ -810,6 +833,8 @@ public:
         case COL_EID: return lit("EID");
         case COL_ACTION: return lit("Action #");
         case COL_DURATION: return tr("Duration (%1)").arg(UnitSuffix(m_TimeUnit));
+        case COL_GPU_MS: return tr("GPU (ms)");
+        case COL_GPU_PERCENT: return tr("GPU (%)");
         case COL_ANNOTATION:
           return m_AnnotationPath.empty() ? tr("Annotation")
                                           : tr("Annotation (%1)").arg(m_AnnotationPath);
@@ -833,6 +858,42 @@ public:
         return Icons::asterisk_orange();
       else if(m_FindResults.contains(index))
         return Icons::find();
+      return QVariant();
+    }
+
+    if((index.column() == COL_GPU_MS || index.column() == COL_GPU_PERCENT) &&
+       role < Qt::UserRole)
+    {
+      if(role == Qt::TextAlignmentRole)
+        return int(Qt::AlignRight | Qt::AlignVCenter);
+      if(index.internalId() == TagCaptureStart)
+        return QVariant();
+      const uint32_t eid = index.internalId() == TagRoot ? 0 : uint32_t(index.internalId());
+      const double seconds = WorkSeconds(eid);
+      if(seconds <= 0.0)
+      {
+        if(role == Qt::ToolTipRole)
+          return tr("No GPU timing for this event. Use the clock to collect timings.");
+        if(role == Qt::DisplayRole && !m_Times.empty())
+          return lit("—");
+        return QVariant();
+      }
+      const double percent = WorkPercent(eid);
+      if(role == Qt::DisplayRole)
+        return GpuNumber(index.column() == COL_GPU_MS ? seconds * 1000.0 : percent);
+      if(role == Qt::ToolTipRole)
+        return tr("%1 ms · %2% of timed draws and dispatches. Coverage: %3/%4.")
+            .arg(QString::number(seconds * 1000.0, 'g', 9))
+            .arg(QString::number(percent, 'g', 6))
+            .arg(m_TimedActions)
+            .arg(m_TotalActions);
+      if(role == Qt::ForegroundRole && percent >= 1.0 && eid != 0)
+      {
+        const bool dark = m_View->palette().color(QPalette::Base).lightness() < 128;
+        if(percent >= 5.0)
+          return QBrush(dark ? QColor(255, 135, 111) : QColor(169, 34, 22));
+        return QBrush(dark ? QColor(255, 198, 94) : QColor(143, 85, 0));
+      }
       return QVariant();
     }
 
@@ -1039,6 +1100,9 @@ private:
 
   rdcstr m_AnnotationPath;
   rdcarray<double> m_Times;
+  QHash<uint32_t, double> m_GroupSeconds;
+  QVector<uint32_t> m_Hotspots;
+  int m_TimedActions = 0, m_TotalActions = 0;
   TimeUnit m_TimeUnit = TimeUnit::Count;
 
   QModelIndex m_CurrentEID;
@@ -1146,28 +1210,49 @@ private:
     return Formatter::Format(secs);
   }
 
-  void CalculateTotalDuration(ActionTreeNode &node)
+  static bool IsGpuWork(const ActionDescription &a)
   {
-    const rdcarray<ActionDescription> &actionChildren =
-        node.action ? node.action->children : m_Ctx.CurRootActions();
+    return bool(a.flags & (ActionFlags::Drawcall | ActionFlags::MeshDispatch | ActionFlags::Dispatch |
+                           ActionFlags::DispatchRay));
+  }
 
-    double duration = 0.0;
-
-    for(const ActionDescription &a : actionChildren)
+  // Traverse the actual tree so nested markers (including synthetic ones) are counted once.
+  // The legacy Duration column includes copies and clears. GPU % uses only draws and dispatches.
+  double AccumulateTimes(uint32_t parentId, const rdcarray<ActionDescription> &actions)
+  {
+    double total = 0.0, work = 0.0;
+    for(const ActionDescription &a : actions)
     {
-      // ignore out of bounds EIDs - should not happen
       if(a.eventId >= m_Times.size())
         continue;
-
-      if(qIsNaN(m_Times[a.eventId]) || qIsInf(m_Times[a.eventId]))
-        continue;
-
-      // add the time for this event, if it's non-negative. Because we fill out nodes in reverse
-      // order, any children that are nodes themselves should be populated by now
-      duration += qMax(0.0, m_Times[a.eventId]);
+      if(!a.children.empty())
+      {
+        work += AccumulateTimes(a.eventId, a.children);
+      }
+      else if(IsGpuWork(a))
+      {
+        m_TotalActions++;
+        if(m_Times[a.eventId] > 0.0)
+        {
+          m_TimedActions++;
+          work += m_Times[a.eventId];
+          int pos = 0;
+          while(pos < m_Hotspots.size() && m_Times[m_Hotspots[pos]] >= m_Times[a.eventId])
+            ++pos;
+          if(pos < 15)
+          {
+            m_Hotspots.insert(pos, a.eventId);
+            if(m_Hotspots.size() > 15)
+              m_Hotspots.removeLast();
+          }
+        }
+      }
+      total += qMax(0.0, m_Times[a.eventId]);
     }
-
-    m_Times[node.action ? node.action->eventId : 0] = duration;
+    m_Times[parentId] = total > 0.0 ? total : -1.0;
+    if(work > 0.0)
+      m_GroupSeconds.insert(parentId, work);
+    return work;
   }
 
   ActionTreeNode CreateActionNode(const ActionDescription *action)
@@ -3914,6 +3999,8 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
   ui->events->header()->setSectionResizeMode(COL_ACTION, QHeaderView::Interactive);
   ui->events->header()->setSectionResizeMode(COL_DURATION, QHeaderView::Interactive);
   ui->events->header()->setSectionResizeMode(COL_ANNOTATION, QHeaderView::Interactive);
+  ui->events->header()->setSectionResizeMode(COL_GPU_MS, QHeaderView::Interactive);
+  ui->events->header()->setSectionResizeMode(COL_GPU_PERCENT, QHeaderView::Interactive);
 
   ui->events->header()->setMinimumSectionSize(40);
 
@@ -3932,6 +4019,15 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
   ui->events->header()->resizeSection(COL_NAME, 200);
   ui->events->header()->resizeSection(COL_DURATION, 80);
   ui->events->header()->resizeSection(COL_ANNOTATION, 100);
+  ui->events->header()->resizeSection(COL_GPU_MS, 96);
+  ui->events->header()->resizeSection(COL_GPU_PERCENT, 82);
+  ui->events->header()->hideSection(COL_GPU_MS);
+  ui->events->header()->hideSection(COL_GPU_PERCENT);
+
+  QMenu *timingMenu = new QMenu(ui->timeActions);
+  ui->timeActions->setMenu(timingMenu);
+  ui->timeActions->setPopupMode(QToolButton::MenuButtonPopup);
+  connect(timingMenu, &QMenu::aboutToShow, this, &EventBrowser::PopulateTimingMenu);
 
   ui->events->header()->hideSection(COL_ACTION);
   ui->events->header()->hideSection(COL_DURATION);
@@ -4175,6 +4271,8 @@ void EventBrowser::SetHighlightedAnnotation(const rdcstr &annotationPath)
 
 void EventBrowser::OnCaptureLoaded()
 {
+  ++m_TimingGeneration;
+  m_TimingPending = false;
   ++m_ShaderNavigationGeneration;
   ui->events->setIgnoreBackgroundColors(!m_Ctx.Config().EventBrowser_ColorEventRow);
 
@@ -4208,10 +4306,16 @@ void EventBrowser::OnCaptureLoaded()
   ui->exportActions->setEnabled(true);
   ui->stepPrev->setEnabled(true);
   ui->stepNext->setEnabled(true);
+  ui->timeActions->setToolTip(tr("Collect GPU timings (Ctrl+T)"));
+  if(persistentStorage.AutoGpuTiming)
+    RequestGpuTimes();
 }
 
 void EventBrowser::OnCaptureClosed()
 {
+  ++m_TimingGeneration;
+  m_TimingPending = false;
+  m_TimingDevice.clear();
   m_NavigationPending = false;
   m_NavigationEventID = 0;
   m_NavigationSelectedEventID = 0;
@@ -4330,16 +4434,116 @@ void EventBrowser::on_bookmark_clicked()
   }
 }
 
+double EventBrowser::EventMilliseconds(uint32_t eid) const
+{
+  const double seconds = m_Model->WorkSeconds(eid);
+  return seconds > 0.0 ? seconds * 1000.0 : -1.0;
+}
+
+double EventBrowser::EventPercent(uint32_t eid) const
+{
+  return m_Model->WorkPercent(eid);
+}
+
+void EventBrowser::UpdateTimingLayout()
+{
+  // Keep both numeric columns visible when the dock is narrow. Let the name use the rest.
+  QHeaderView *header = ui->events->header();
+  const bool timing = !header->isSectionHidden(COL_GPU_MS) ||
+                      !header->isSectionHidden(COL_GPU_PERCENT);
+  header->setStretchLastSection(!timing);
+  header->setSectionResizeMode(COL_NAME, timing ? QHeaderView::Stretch : QHeaderView::Interactive);
+}
+
+void EventBrowser::PopulateTimingMenu()
+{
+  QMenu *menu = ui->timeActions->menu();
+  menu->clear();
+  QAction *automatic = menu->addAction(tr("Collect GPU timings on capture load"));
+  automatic->setCheckable(true);
+  automatic->setChecked(persistentStorage.AutoGpuTiming);
+  connect(automatic, &QAction::toggled, this, [this](bool enabled) {
+    persistentStorage.AutoGpuTiming = enabled;
+    if(enabled && !m_Model->HasTimes())
+      RequestGpuTimes();
+  });
+  menu->addSeparator();
+  if(!m_TimingDevice.isEmpty())
+    menu->addAction(m_TimingDevice)->setEnabled(false);
+  if(m_Model->Hotspots().empty())
+  {
+    menu->addAction(m_Model->HasTimes() ? tr("GPU timing unavailable")
+                                       : tr("Collect GPU timings (Ctrl+T)"),
+                    this, &EventBrowser::on_timeActions_clicked);
+    return;
+  }
+  menu->addAction(tr("GPU hotspots · %1/%2 timed")
+                      .arg(m_Model->TimedActions())
+                      .arg(m_Model->TotalActions()))
+      ->setEnabled(false);
+  const uint64_t generation = m_TimingGeneration;
+  for(uint32_t eid : m_Model->Hotspots())
+  {
+    const QString label = tr("EID %1 · %2 ms · %3%")
+                              .arg(eid)
+                              .arg(GpuNumber(EventMilliseconds(eid)))
+                              .arg(GpuNumber(EventPercent(eid)));
+    menu->addAction(label, this, [this, generation, eid]() {
+      if(generation == m_TimingGeneration)
+        JumpToEID(eid);
+    });
+  }
+}
+
 void EventBrowser::on_timeActions_clicked()
 {
   ANALYTIC_SET(UIFeatures.DrawcallTimes, true);
+  RequestGpuTimes();
+}
 
-  ui->events->header()->showSection(COL_DURATION);
+void EventBrowser::RequestGpuTimes()
+{
+  if(m_TimingPending || !m_Ctx.IsCaptureLoaded())
+    return;
+  m_TimingPending = true;
+  ui->timeActions->setEnabled(false);
+  ui->timeActions->setToolTip(tr("Collecting GPU timings…"));
+  ui->events->header()->showSection(COL_GPU_MS);
+  ui->events->header()->showSection(COL_GPU_PERCENT);
+  UpdateTimingLayout();
+  const RemoteHost remote = m_Ctx.Replay().CurrentRemote();
+  m_TimingDevice = remote.IsConnected() ? tr("Remote replay · %1").arg(remote.Name())
+                                        : tr("Local replay");
 
-  m_Ctx.Replay().AsyncInvoke([this](IReplayController *r) {
-    m_Model->SetTimes(r->FetchCounters({GPUCounter::EventGPUDuration}));
+  const uint64_t generation = m_TimingGeneration;
+  QPointer<EventBrowser> owner(this);
+  m_Ctx.Replay().AsyncInvoke([owner, generation](IReplayController *r) {
+    const GPUCounter counter = GPUCounter::EventGPUDuration;
+    const auto results = std::make_shared<rdcarray<CounterResult>>();
+    uint32_t width = 0;
+    if(r->EnumerateCounters().contains(counter))
+    {
+      const CounterDescription desc = r->DescribeCounter(counter);
+      width = desc.resultByteWidth;
+      if(desc.resultType == CompType::Float && desc.unit == CounterUnit::Seconds &&
+         (width == 4 || width == 8))
+        *results = r->FetchCounters({counter});
+    }
 
-    GUIInvoke::call(this, [this]() { ui->events->update(); });
+    GUIInvoke::call(qApp, [owner, generation, results, width]() {
+      if(!owner || generation != owner->m_TimingGeneration || !owner->m_Ctx.IsCaptureLoaded())
+        return;
+      owner->m_TimingPending = false;
+      owner->m_Model->SetTimes(*results, width);
+      owner->ui->timeActions->setEnabled(true);
+      owner->ui->timeActions->setToolTip(owner->m_Model->TimedActions()
+                                              ? tr("Collect GPU timings (Ctrl+T)")
+                                              : tr("GPU timing unavailable"));
+      // i18n-ignore: stable event filter expression keyword.
+      if(owner->ui->filterExpression->toPlainText().contains(lit("duration"), Qt::CaseInsensitive))
+        owner->filter_apply();
+      emit owner->gpuTimingsChanged();
+    });
   });
 }
 
@@ -5652,6 +5856,9 @@ void EventBrowser::on_exportActions_clicked()
         if(m_Model->HasTimes())
         {
           line += QFormatStr(" | %1 (%2)").arg(tr("Duration")).arg(ToQStr(m_TimeUnit));
+          for(int col : {COL_GPU_MS, COL_GPU_PERCENT})
+            line += QFormatStr(" | %1").arg(m_Model->headerData(col, Qt::Horizontal, Qt::DisplayRole)
+                                                .toString(), -10);
         }
 
         stream << line << "\n";
@@ -5665,7 +5872,7 @@ void EventBrowser::on_exportActions_clicked()
           maxDurationLength = qMax(maxDurationLength, Formatter::Format(1.2345e-200).length());
           maxDurationLength =
               qMax(maxDurationLength, Formatter::Format(123456.7890123456789).length());
-          line += QString(3 + maxDurationLength, QLatin1Char('-'));    // 3 extra for " | "
+          line += QString(3 + maxDurationLength + 2 * 13, QLatin1Char('-'));    // 3 extra for " | "
         }
 
         stream << line << "\n";
@@ -5697,6 +5904,7 @@ void EventBrowser::on_colSelect_clicked()
   for(int i = 0; i < ui->events->model()->columnCount(); i++)
     headers << ui->events->model()->headerData(i, Qt::Horizontal).toString();
   UpdateVisibleColumns(tr("Select Event Browser Columns"), COL_COUNT, ui->events->header(), headers);
+  UpdateTimingLayout();
 }
 
 QString EventBrowser::GetExportString(int indent, bool firstchild, const QModelIndex &idx)
@@ -5750,6 +5958,8 @@ void EventBrowser::ExportAction(QTextStream &writer, int maxNameLength, int inde
     {
       line += lit(" |");
     }
+    for(int col : {COL_GPU_MS, COL_GPU_PERCENT})
+      line += QFormatStr(" | %1").arg(idx.sibling(idx.row(), col).data().toString(), -10);
   }
 
   writer << line << "\n";
@@ -5793,7 +6003,7 @@ QVariant EventBrowser::persistData()
     columns.push_back(col);
   }
 
-  ui->events->header()->setStretchLastSection(true);
+  UpdateTimingLayout();
 
   state[lit("columns")] = columns;
 
@@ -5805,6 +6015,8 @@ void EventBrowser::setPersistData(const QVariant &persistData)
   QVariantMap state = persistData.toMap();
 
   QVariantList columns = state[lit("columns")].toList();
+  const bool legacyTiming = columns.count() == COL_GPU_MS &&
+                            !columns[COL_DURATION].toMap()[QLatin1String("hidden")].toBool();
   for(int i = 0; i < columns.count() && i < COL_COUNT; i++)
   {
     QVariantMap col = columns[i].toMap();
@@ -5821,6 +6033,15 @@ void EventBrowser::setPersistData(const QVariant &persistData)
     else
       ui->events->header()->showSection(i);
   }
+
+  // Keep the original, configurable duration available as an optional column.
+  if(legacyTiming)
+  {
+    ui->events->header()->hideSection(COL_DURATION);
+    ui->events->header()->showSection(COL_GPU_MS);
+    ui->events->header()->showSection(COL_GPU_PERCENT);
+  }
+  UpdateTimingLayout();
 }
 
 bool EventBrowser::eventFilter(QObject *watched, QEvent *event)
