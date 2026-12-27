@@ -129,6 +129,7 @@ public:
                        std::function<void(ICaptureConnection *)> callback);
 
   void ShowLiveCapture(LiveCapture *live);
+  QList<LiveCapture *> LiveTargets() const { return m_LiveCaptures; }
   void LiveCaptureClosed(LiveCapture *live);
 
   bool PromptSaveCaptureAs();
@@ -184,6 +185,7 @@ private slots:
   void on_action_Timeline_triggered();
   void on_action_Python_Shell_triggered();
   void on_action_API_Monitor_triggered();
+  void on_action_Performance_Monitor_triggered();
   void on_action_AI_Assistant_triggered();
   void on_action_Inject_into_Process_triggered();
   void on_action_Resolve_Symbols_triggered();

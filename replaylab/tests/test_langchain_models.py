@@ -135,7 +135,7 @@ def test_reasoning_effort_is_model_and_provider_specific():
 
 @pytest.mark.parametrize("surface", ["chat", "responses"])
 def test_lan_openai_disables_proxies_and_redirects(surface):
-    url = "http://10.0.26.27:23000/v1"
+    url = "http://10.0.0.12:23000/v1"
     profile = Profile("lan", "custom-openai", "fixture", base_url=url,
                       options={"api": surface, "trusted_http_endpoint": url})
     model = langchain_models.build_chat_model(profile, environ={profile.key_env: "synthetic-key"})

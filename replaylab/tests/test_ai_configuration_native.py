@@ -104,7 +104,7 @@ def test_protocol_change_does_not_relax_transport_or_apply_to_unrelated_provider
                "http://127.0.0.1:8000/v1")["exitCode"] == 0
 
 
-@pytest.mark.parametrize("host", ["10.0.26.27", "172.16.1.1", "172.31.255.1", "192.168.2.3"])
+@pytest.mark.parametrize("host", ["10.0.0.12", "172.16.1.1", "172.31.255.1", "192.168.2.3"])
 def test_custom_openai_private_http_requires_exact_match(native, host):
     url = f"http://{host}:23000/v1"
     args = ("--base-url", url, "--option", "api=responses")

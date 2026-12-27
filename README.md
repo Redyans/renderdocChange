@@ -1,14 +1,21 @@
-# BreadUltra
+# RenderDocBread · Unity 与 Android 技术美术版
 
-RenderDoc 史诗升级，内嵌 AI、调试工具，快使用它来调试渲染吧！
+[**下载 Windows x64 便携包 v1.46.151**](https://github.com/Redyans/renderdocChange/releases/tag/v1.46.151)　·　[版本说明与校验步骤](docs/releases/v1.46.151.md)　·　[实时监控](docs/Live-Performance-Monitor.md)　·　[帧与着色器分析](util/frame_analysis/README.md)
 
-直接在捕获帧中提问，让 AI 分析渲染流程、整理和调试 Shader、动态调整 CBuffer；也可以让 AI 将选定的渲染效果移植到 Unity，搭建可编辑的场景，再对照画面逐步调整。
+这是基于 [BreadUltra](https://github.com/Straw1997/renderdocBread) 和 [RenderDoc](https://github.com/baldurk/renderdoc) 的独立分支。面向 Windows x64 上的 Unity、Android 真机和 MuMu 渲染调试。
 
-📖 [完整介绍与使用教程：BreadUltra 史诗升级（知乎）](https://zhuanlan.zhihu.com/p/2098534987763131428)
+## 快速开始
 
-## 下载
+- 在 Release 的 Assets 中下载 ZIP 和校验文件，完整解压后双击 `RenderDocBread.exe`。单独使用批量分析时打开 `BreadFrames.exe`。
+- 载入 RDC 后通过事件浏览器筛选 Shader，按 Ctrl+T 获取回放计时。打开「着色器源码与指令」可查看指令、访存、寄存器压力及综合热点。
+- 对比 Unity 工程时，两侧各自解析依赖。切换 VS / FS，按函数或源码行排序，导出 Markdown 与 JSON。厂商离线工具另行配置。
+- 这是手动升级预览版。请使用本仓库的发布包，保留旧版数据。运行时测量、回放 GPU 时间和离线估算有不同含义。
 
-在 [Releases](https://github.com/Straw1997/renderdocBread/releases/latest) 下载 Windows x64 完整便携版和 SHA-256 校验文件。解压后运行 `RenderDocBread.exe`。
+## 开发与构建
+
+[上游构建指南](replaylab/packaging/README.md) 介绍标准运行时、依赖恢复与 Windows 构建流程。本分支的附加分析程序由 `util/frame_analysis/install.ps1` 构建，参数见脚本开头。使用与主程序匹配的 Android 助手和 Python 绑定。不要把本地配置、工程、游戏文件或厂商安装目录提交到仓库。
+
+## 上游功能介绍
 
 ## 效果演示
 

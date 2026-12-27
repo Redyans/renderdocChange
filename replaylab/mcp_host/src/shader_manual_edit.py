@@ -17,9 +17,20 @@ _ANCHORS: OrderedDict[tuple, int] = OrderedDict()
 _GUARD = threading.Lock()
 
 
+def _needs_glsl_reflection(status: Mapping[str, Any]) -> bool:
+    # GL default uniforms are stored in a virtual zero-byte $Globals block.
+    # Do not turn their unresolved catalog layout into a complete ABI.
+    from .shader_workspace.native_glsl import api, is_native
+    baseline = status["baseline"]
+    return (baseline.get("abiStatus") == "unavailable" and baseline.get("kind") == "GLSL"
+            and api(status["capture"].get("api")) and status["entryPoint"] == "main"
+            and is_native(status))
+
+
 def _anchor_event(host: Any, status: Mapping[str, Any], session: str) -> int:
     capture, shader = status["capture"], status["shader"]
-    key = (session, status["workspaceId"], capture.get("catalogSha256"),
+    reflect_glsl = _needs_glsl_reflection(status)
+    key = (session, reflect_glsl, status["workspaceId"], capture.get("catalogSha256"),
            capture["catalogPath"], shader["shaderKey"], shader["resourceId"],
            status["baseline"]["rawSha256"], status["stage"], status["entryPoint"])
     with _GUARD:
@@ -27,7 +38,11 @@ def _anchor_event(host: Any, status: Mapping[str, Any], session: str) -> int:
         if cached is not None:
             _ANCHORS.move_to_end(key)
             return cached
-    uses = host.list_exact_shader_family_uses(capture["catalogPath"], shader["shaderKey"])
+    # The catalog provides exact EID, resource, stage and original byte identity.
+    # For native GLSL only, the Bridge checks the missing interface against the
+    # actual live GL reflections immediately before the checked driver relink.
+    uses = host.list_exact_shader_family_uses(
+        capture["catalogPath"], shader["shaderKey"], require_complete_abi=not reflect_glsl)
     if not uses:
         raise RuntimeError("The saved Shader has no captured use in its catalog")
     event = min(int(value) for value in uses)
@@ -138,6 +153,9 @@ def apply_manual_candidate(host: Any, workspace_path: str, revision: int,
         event = expected_anchor_event_id
     else:
         event = _anchor_event(host, status, session)
+    reflect_glsl = _needs_glsl_reflection(status)
+    if reflect_glsl and (binding.get("api"), binding.get("encoding")) != ("opengl", "glsl"):
+        raise RuntimeError("The native GLSL candidate no longer matches the captured format")
     original = status["shader"]["resourceId"]
     operation = uuid.uuid4().hex
     host._require_workspace_live_edit_quiescent(
@@ -147,7 +165,10 @@ def apply_manual_candidate(host: Any, workspace_path: str, revision: int,
         expected_original_resource_id=original,
         expected_original_sha256=binding["baselineRawSha256"],
         workspace_id=binding["workspaceId"], revision=revision,
-        expected_source_sha256=source_sha, abi_validation_mode="manual-fast",
+        expected_source_sha256=source_sha,
+        # Older bridges reject the new mode instead of silently treating the
+        # request as an unchecked manual edit.
+        abi_validation_mode="manual-glsl-reflection" if reflect_glsl else "manual-fast",
         expected_profile=binding.get("targetProfile"), operation_id=operation)
     prepared = time.perf_counter()
     try:
@@ -174,6 +195,9 @@ def apply_manual_candidate(host: Any, workspace_path: str, revision: int,
             raise
     try:
         applied = _check_response(host, raw, binding, session, original, event, operation)
+        if reflect_glsl and (applied.get("glslBindingsChecked") is not True
+                            or applied.get("checkedDerivedPipelineRebuild") is not True):
+            raise RuntimeError("GLSL replacement omitted live binding or checked relink evidence")
     except Exception as response_error:
         _recover_operation(host, status, session, operation, response_error)
         raise

@@ -79,6 +79,7 @@ public:
   QWidget *Widget() { return this; }
 
   void ReportError(const QString &message);
+  void AnalyzeShaderReport(const QString &report);
   void StartCaptureIntent(const QString &prompt,
                           const QString &focusStage = QString(),
                           const QString &intentKind = QString());
@@ -413,7 +414,7 @@ private:
                  const ClarificationResponse &clarificationResponse = ClarificationResponse(),
                  const QString &intentKind = QString(),
                  const QVector<AIChatAttachment> &attachments =
-                     QVector<AIChatAttachment>());
+                     QVector<AIChatAttachment>(), bool bindCapture = true);
   void advanceChatContextFreeze();
   void updateChatContextFreezeTimer();
   void pollChatContextFreeze();

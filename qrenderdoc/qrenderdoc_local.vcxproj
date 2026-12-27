@@ -807,9 +807,26 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <ClInclude Include="Windows\ShaderPerformance.h" />
+    <ClCompile Include="Windows\ShaderSourceExplorer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles>Code\precompiled.h</ForcedIncludeFiles>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClInclude Include="Windows\ShaderSourceExplorer.h" />
+    <ClInclude Include="Windows\ShaderInstructionPopup.h" />
     <ClCompile Include="Windows\ShaderMessageViewer.cpp" />
     <ClCompile Include="Windows\PythonShell.cpp" />
     <ClCompile Include="Windows\ApiMonitorWindow.cpp" />
+    <ClCompile Include="Windows\PerformanceMonitor.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles>Code\precompiled.h</ForcedIncludeFiles>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClInclude Include="Windows\PerformanceMonitor.h" />
+    <ClInclude Include="Windows\PerformancePlot.h" />
+    <ClInclude Include="Windows\AndroidMetrics.h" />
+    <ClInclude Include="Windows\MonitorTrace.h" />
+    <ClInclude Include="Windows\MonitorSession.h" />
     <ClCompile Include="Windows\AI\AIConfiguration.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ForcedIncludeFiles />

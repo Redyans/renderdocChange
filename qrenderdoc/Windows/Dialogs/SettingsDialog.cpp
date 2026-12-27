@@ -332,7 +332,8 @@ SettingsDialog::SettingsDialog(ICaptureContext &ctx, QWidget *parent)
   ui->AllowGlobalHook->setChecked(m_Ctx.Config().AllowGlobalHook);
   ui->AllowProcessInject->setChecked(m_Ctx.Config().AllowProcessInject);
 
-  ui->EventBrowser_TimeUnit->setCurrentIndex((int)m_Ctx.Config().EventBrowser_TimeUnit);
+  ui->EventBrowser_TimeUnit->setCurrentIndex((int)TimeUnit::Milliseconds);
+  ui->EventBrowser_TimeUnit->setEnabled(false);
   ui->EventBrowser_AddFake->setChecked(m_Ctx.Config().EventBrowser_AddFake);
   ui->EventBrowser_ApplyColors->setChecked(m_Ctx.Config().EventBrowser_ApplyColors);
   ui->EventBrowser_ColorEventRow->setChecked(m_Ctx.Config().EventBrowser_ColorEventRow);

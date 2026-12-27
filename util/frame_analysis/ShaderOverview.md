@@ -1,8 +1,8 @@
-# ShaderOverview 本地开发便携版
+# ShaderOverview Windows 便携版
 
 ## 打开程序
 
-直接运行本目录的 `RdcBread.exe`。本版主程序采用普通用户权限，可以从资源管理器拖入 RDC。`RenderDocBread.exe` 保留原启动器，其权限行为没有调整。源代码位于 `G:/renderdocChange`，本次未提交 Git。
+请从便携目录启动 RenderDocBread.exe。Windows 权限级别不同时拖放可能受限，可使用文件菜单打开 RDC。
 
 ## 从整帧定位 Shader
 

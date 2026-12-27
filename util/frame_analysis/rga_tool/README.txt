@@ -1,10 +1,7 @@
-Radeon GPU Analyzer portable offline-analysis files
+Optional AMD Radeon GPU Analyzer CLI
 
-This folder contains the official Windows x64 Radeon GPU Analyzer CLI package for
-offline Vulkan SPIR-V analysis, with its original licenses and notices preserved.
-The optional AMD Vulkan live driver and Microsoft D3D12Core.dll are omitted because
-BreadFrames uses RGA's offline Vulkan mode only. Other RGA GUI/live-driver features
-may require the original unmodified official package.
+Install the Windows x64 distribution from AMD separately. Keep its dependencies,
+license terms and third-party notices with the executable.
 
 BreadFrames looks for rga.exe in this folder or its bin subfolder. You can also
 select rga.exe from another location in the Frame comparison and profiling panel.

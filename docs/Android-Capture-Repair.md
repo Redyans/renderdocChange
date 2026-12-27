@@ -8,7 +8,7 @@
 
 ## 本地使用
 
-1. 从 [RenderDocBread.exe](../dist/RenderDocBread-1.46.151-Android-151b-Fixed/RenderDocBread.exe) 打开本次 Development/x64 版本。完整目录为 `G:\renderdocChange\dist\RenderDocBread-1.46.151-Android-151b-Fixed`。启动器调用同目录的 `RdcBread.exe`，两者都要求 Windows 管理员权限。保留整个目录，尤其是 `plugins/android` 和 `pymodules`。
+1. 完整解压，双击根目录的 RenderDocBread.exe。Windows 会提示确认管理员权限。保留整个目录，尤其是 `plugins/android` 和 `pymodules`。
 2. 手机解锁并允许 USB 调试，在桌面端选对应的 Android 设备。当前机器的用户 PATH 里有 Unity 2022.3.62f3 的 ADB。其他机器若找不到设备，可以在 Android 设置中指定含 `platform-tools` 的 SDK 根目录。
 3. 新设备首次连接时，助手可能会打开系统的“所有文件访问权限”页。确认是本版助手并允许后，返回再连接一次。Sony 首轮握手被该页面中断，授权后重新连接成功。两台测试设备均已处理，未手工替换 APK。
 4. 从新版启动可调试的游戏，在 OpenGLES 正常出帧、目标场景已经显示时抓 1 帧。若要查大厅 UI，触碰空白处唤出菜单后立即抓取。打开下方 RDC 时优先连接原手机做远程回放。
@@ -61,7 +61,7 @@ Windows 使用 Development/x64、`ReplayOptimizeDevelopment=true`、`/m:2` 和�
 
 ## 2026-12-18 至 19 日真机结果
 
-测试使用上述目录的 `pymodules/renderdoc.pyd` 和配套 APK，调用设备枚举、远程服务、启动游戏、TargetControl、复制、同机远程 OpenCapture 和纹理导出接口。游戏为 `com.xverse.projectacg` 的可调试版本。两个设备均为 ARM64、4 KB 页。Pixel 10 为 Android 17、游戏 b1770，Sony XQ-FE72 为 Android 16、游戏 b1766，两者不能作为同包机型对照。
+测试使用上述目录的 `pymodules/renderdoc.pyd` 和配套 APK，调用设备枚举、远程服务、启动游戏、TargetControl、复制、同机远程 OpenCapture 和纹理导出接口。游戏为 `com.example.game` 的可调试版本。两个设备均为 ARM64、4 KB 页。Pixel 10 为 Android 17、游戏 b1770，Sony XQ-FE72 为 Android 16、游戏 b1766，两者不能作为同包机型对照。
 
 | 手机与大厅状态 | 帧号 | RDC 字节数 | 动作 / 绘制 / 纹理 | 回放图与记录 |
 | --- | ---: | ---: | ---: | --- |

@@ -34,11 +34,18 @@ class OverviewReportTests(unittest.TestCase):
         by_title = {section['title']: section for section in sections}
         ranking = by_title['Unity Shader 静态排行']['rows']
         self.assertEqual(ranking[0][0], 'aaaaaaaaaaaa')
+        self.assertEqual(ranking[0][1], '1 · Test.shader')
+        self.assertEqual(ranking[0][2], '300')
+        self.assertEqual(ranking[0][3], 'Forward')
         categories = by_title['Unity Shader 指令类别']['rows']
         self.assertEqual(categories[0][0], 'aaaaaaaaaaaa')
+        self.assertEqual(categories[0][3], 'Forward')
         lines = by_title['Unity Shader 源码行明细']['rows']
         self.assertEqual(lines[0][0], 'bbbbbbbbbbbb')
-        self.assertEqual(lines[0][3], 'Test.shader')
+        self.assertEqual(lines[0][1], '1 · Test.shader')
+        self.assertEqual(lines[0][2], '300')
+        self.assertEqual(lines[0][3], 'Forward')
+        self.assertEqual(lines[0][6], 'Test.shader')
 
     def test_markdown_and_html_export_categories_and_line_mapping(self):
         frame_dir = Path(tempfile.mkdtemp())

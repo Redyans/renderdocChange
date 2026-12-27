@@ -11,12 +11,12 @@ from test_shader_source_flow_async import Executor
 
 def panel():
     workspace = _load_without_qt()
-    names = {'_convert_current_to_hlsl', '_hlsl_conversion_ready'}
+    names = {'_convert_current_to_hlsl', '_hlsl_conversion_ready', '_preview_current_hlsl'}
     nodes = [node for node in ast.walk(ast.parse(MODULE_PATH.read_text('utf8')))
              if isinstance(node, ast.FunctionDef) and node.name in names]
     namespace = {}
     scope = dict(workspace.__dict__, QtCore=SimpleNamespace(QCoreApplication=SimpleNamespace(
-        translate=lambda context, text: text)))
+        applicationDirPath=lambda: "portable", translate=lambda context, text: text)))
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(MODULE_PATH), 'exec'), scope, namespace)
     instance = type('ConversionPanel', (), namespace)()
     instance.binding = {'captureSessionId': 'session'}
@@ -117,3 +117,61 @@ def test_conversion_abi_failure_is_not_reported_as_a_success():
     callback({'readyForEditing': False, 'abiValidation': {'error': 'location changed'}}, None)
     assert 'location changed' in instance.status_label.setText.call_args.args[0]
     instance.refresh.assert_not_called()
+
+
+def test_opengl_preview_uses_current_buffer_and_does_not_call_authoring_host():
+    instance, document = panel()
+    document.update(workspace={"stage": "fragment", "targetProfile": {"apiEnvironment": "opengl"}},
+                    documentKind="capture-source", dirty=True, textRevision=1)
+    instance._show_hlsl_preview = mock.Mock()
+    compiler = instance._preview_current_hlsl.__globals__["_visual_compiler"]
+    with mock.patch.object(compiler.Compiler, "preview_glsl_hlsl",
+                           return_value={"text": "float4 main() {}"}) as preview:
+        instance._convert_current_to_hlsl()
+        preview.assert_not_called()
+        instance._snapshot_executor.deliver()
+        preview.assert_called_once_with("void main() {}", "fragment")
+    instance._show_hlsl_preview.assert_called_once_with(document, {"text": "float4 main() {}"})
+    instance._save_client.live_edit_operation.assert_not_called()
+    document["editor"].SetText.assert_not_called()
+    assert "conversionInFlight" not in document
+
+
+def test_opengl_preview_rejects_stale_editor_results():
+    instance, document = panel()
+    instance.ctx = SimpleNamespace(APIProps=lambda: SimpleNamespace(pipelineType="GraphicsAPI.OpenGL"))
+    document.update(workspace={"stage": "vertex"}, textRevision=1)
+    instance._show_hlsl_preview = mock.Mock()
+    instance._convert_current_to_hlsl()
+    assert document["conversionInFlight"]["preview"]
+    document["textRevision"] += 1
+    unused, callback = instance._snapshot_executor.jobs[0]
+    callback({"text": "float4 main() {}"}, "")
+    instance._show_hlsl_preview.assert_not_called()
+    assert "conversionInFlight" not in document
+
+
+@pytest.mark.parametrize("src", ['#include "inc.glsl"', '#/**/include "abc"', '#inc\\\nlude "abc"',
+                                  '#extension GL_GOOGLE_include_directive : enable'])
+def test_glsl_preview_never_resolves_includes_from_capture(src):
+    module = _load_without_qt()._visual_compiler
+    with mock.patch.object(module.Compiler, "_run") as run:
+        with pytest.raises(module.CompilerError, match="self-contained"):
+            module.Compiler().preview_glsl_hlsl(src, "vertex")
+        run.assert_not_called()
+
+
+def test_glsl_preview_uses_only_packaged_compilers_and_opengl_semantics():
+    module = _load_without_qt()._visual_compiler
+    compiler = module.Compiler()
+    with mock.patch.object(compiler, "_tool", side_effect=lambda name: name), \
+            mock.patch.object(compiler, "_run", return_value=(b"float4 main() {}", "")) as run:
+        with pytest.raises(module.CompilerError, match="Missing packaged"):
+            compiler.preview_glsl_hlsl("void main() {}", "fragment")
+        run.assert_not_called()
+        compiler._origins = {"glslang": "packaged", "spirv-cross": "packaged"}
+        result = compiler.preview_glsl_hlsl("#version 300 es\nvoid main() {}", "fragment")
+        assert result["es300"] and "main()" in result["text"]
+        first, second = [r.args[0] for r in run.call_args_list]
+        assert "-G" in first and "-V" not in first and "310es" in first and "input.frag" in first
+        assert "--hlsl" in second and "module.spv" in second

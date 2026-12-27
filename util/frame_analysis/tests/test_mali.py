@@ -11,6 +11,55 @@ import mali
 
 
 class MaliAdapterTests(unittest.TestCase):
+    def test_portable_path_stages_only_selected_moc_and_its_graphics_drivers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()/'图形 工具'
+            (folder/'graphics').mkdir(parents=True)
+            exe = folder/'malioc.exe'
+            exe.write_bytes(b'compiler')
+            (folder/'graphics'/'Mali-Gxx_r56.dll').write_bytes(b'driver')
+            (folder/'graphics'/'foreign.dll').write_bytes(b'ignored')
+            (folder/'malioc.json').write_bytes(b'ignored')
+            source = folder/'test.frag'
+            source.write_text('void main() {}', encoding='utf8')
+            staged = []
+
+            def run(args, **kwargs):
+                compiler = Path(args[0])
+                self.assertNotEqual(compiler, exe)
+                staged.append(compiler.parent)
+                self.assertEqual(compiler.read_bytes(), b'compiler')
+                self.assertEqual(sorted(p.name for p in compiler.parent.rglob('*') if p.is_file()),
+                                 ['Mali-Gxx_r56.dll', 'malioc.exe'])
+                self.assertEqual((compiler.parent/'graphics'/'Mali-Gxx_r56.dll').read_bytes(), b'driver')
+                if '--list' in args:
+                    return mock.Mock(returncode=0, stdout=b'{"cores":[{"core":"Mali-G78"}]}')
+                self.assertNotEqual(Path(kwargs['cwd']), compiler.parent)
+                raise mali.subprocess.TimeoutExpired(args, 1)
+
+            with mock.patch.object(mali, 'os') as system, \
+                 mock.patch.object(mali, '_ascii_path', side_effect=lambda p: None if p == exe else p), \
+                 mock.patch.object(mali.subprocess, 'run', side_effect=run):
+                system.name = 'nt'
+                self.assertEqual(mali.list_cores(exe), ['Mali-G78'])
+                result = mali.analyze(exe, source, 'OpenGLES', 'Mali-G78', 'main', folder/'out')
+            self.assertEqual(result['status'], 'timeout')
+            self.assertEqual(len(staged), 2)
+            self.assertTrue(all(not path.exists() for path in staged))
+            self.assertEqual(exe.read_bytes(), b'compiler')
+
+    def test_ascii_and_short_aliases_need_no_staging(self):
+        with mock.patch.object(mali, 'os') as system, \
+             mock.patch.object(mali.tempfile, 'TemporaryDirectory') as make_temp:
+            system.name = 'nt'
+            ascii_path = Path('Tools Here')/'malioc.exe'
+            with mali._compiler_path(ascii_path) as compiler:
+                self.assertEqual(compiler, ascii_path)
+            with mock.patch.object(mali, '_ascii_path', return_value=ascii_path):
+                with mali._compiler_path(Path('工具')/'malioc.exe') as compiler:
+                    self.assertEqual(compiler, ascii_path)
+            make_temp.assert_not_called()
+
     def test_summarizes_pipeline_vectors_without_summing_stages(self):
         report = {
             'schema': {'name': 'performance', 'version': 0},

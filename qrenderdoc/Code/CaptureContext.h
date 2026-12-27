@@ -55,6 +55,7 @@ class DebugMessageView;
 class LogView;
 class CommentView;
 class PerformanceCounterViewer;
+class FrameMetrics;
 class StatisticsViewer;
 class TimelineBar;
 class PythonShell;
@@ -260,6 +261,7 @@ public:
   ITimelineBar *GetTimelineBar() override;
   IPythonShell *GetPythonShell() override;
   ApiMonitorWindow *GetApiMonitorWindow();
+  QWidget *GetPerformanceMonitor();
   AIAssistant *GetAIAssistant();
   ReplayLabIntegration &ReplayLab();
   void AddTextToAIAssistant(const rdcstr &title, const rdcstr &text,
@@ -348,6 +350,8 @@ public:
   PersistentConfig &Config() override { return m_Config; }
 private:
   friend class ReplayLabIntegration;
+  friend class FrameMetrics;
+  std::unique_ptr<FrameMetrics> m_FrameMetrics;
 
   ReplayManager m_Replay;
 
@@ -600,6 +604,7 @@ private:
   TimelineBar *m_TimelineBar = NULL;
   PythonShell *m_PythonShell = NULL;
   ApiMonitorWindow *m_ApiMonitorWindow = NULL;
+  QWidget *m_PerformanceMonitor = NULL;
   AIAssistant *m_AIAssistant = NULL;
   ResourceInspector *m_ResourceInspector = NULL;
 };

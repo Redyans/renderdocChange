@@ -195,7 +195,7 @@ def test_private_http_grant_only_accepts_private_ipv4(host):
 
 
 def test_private_http_grant_is_endpoint_and_provider_specific():
-    url = "http://10.0.26.27:23000/v1"
+    url = "http://10.0.0.12:23000/v1"
     options = {"trusted_http_endpoint": url}
     for preset, address in [("openai", url), ("custom-openai", url + "2"),
                             ("custom-openai", url.replace("23000", "23001"))]:

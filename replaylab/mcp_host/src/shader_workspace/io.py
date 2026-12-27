@@ -165,6 +165,22 @@ def is_within(root: Path, candidate: Path) -> bool:
         return False
 
 
+def _atomic_temporary_path(path: Path) -> Path:
+    """Extend only the staging path; keep workspace and receipt identities intact."""
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    # MAX_PATH includes the terminating NUL. Count UTF-16 code units, not
+    # Python characters, so non-BMP characters in project names count twice.
+    if len(absolute.encode("utf-16-le", "surrogatepass")) < 260 * 2:
+        return path
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 def atomic_write_bytes(path: Path, value: bytes, *, compact_temporary: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Project artifacts can opt out of duplicating a near-limit destination
@@ -172,7 +188,9 @@ def atomic_write_bytes(path: Path, value: bytes, *, compact_temporary: bool = Fa
     # their target-bound naming contract for crash recovery. In either case
     # staging stays beside its destination for same-filesystem atomic replace.
     name = "project" if compact_temporary else path.name
-    temporary = path.parent / (".%s.tmp-%s" % (name, uuid.uuid4().hex))
+    # The temporary alone can exceed MAX_PATH in a nested organization
+    # session. Preserve its exact basename for transaction recovery.
+    temporary = _atomic_temporary_path(path.parent / (".%s.tmp-%s" % (name, uuid.uuid4().hex)))
     try:
         with temporary.open("xb") as stream:
             stream.write(value)

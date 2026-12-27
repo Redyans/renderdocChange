@@ -48,6 +48,7 @@ class QKeyEvent;
 class QMouseEvent;
 class QComboBox;
 class QTimer;
+class QJsonObject;
 class QTextEdit;
 class QToolButton;
 class ShaderPerformance;
@@ -309,6 +310,20 @@ private:
   // outlives that publication; queued disassembly work shares this immutable owned snapshot.
   std::shared_ptr<const ShaderReflection> m_ShaderDetails;
   ShaderPerformance *m_Performance = NULL;
+  QPointer<QWidget> m_SourceExplorer;
+  QWidget *m_ShaderFileList = NULL;
+  QTimer *m_FollowTimer = NULL;
+  QToolButton *m_FollowDraw = NULL;
+  uint32_t m_BoundEvent = 0;
+  quint64 m_DisassemblyRequest = 0;
+  ShaderStage m_GraphicsStage = ShaderStage::Pixel;
+  void requestDisassembly();
+  void populateShaderFiles();
+  void populateSignatures();
+  void clearShaderFiles();
+  void configureDrawFollowing();
+  void followCurrentDraw();
+  QJsonObject explorerCapture() const;
   bool m_CustomShader = false;
   bool m_ExplanatoryMode = false;
   rdcstr m_ExplanatoryReason;

@@ -26,6 +26,7 @@ _FLAGS = (('has_uniform_computation', 'Uniform 计算'), ('has_side_effects', '�
 _STATUS = dict(matched='已匹配', added='仅本次样本', removed='仅基准样本', unavailable='数据缺失',
                incompatible='不可比', ok='成功', compiled='已编译待拆解',
                error='失败')
+_FINGERPRINT = '产物指纹（SHA-256前12位）'
 _CATEGORIES = dict(aluFloat='浮点 (ALU Float)', aluHalf='半精度 (ALU Half)',
                    aluInteger='整数 (ALU Integer)', aluBoolean='布尔 (ALU Boolean)',
                    aluComplex='复杂运算 (ALU Complex)', aluInputInterpolation='输入 / 插值 (Input)',
@@ -114,6 +115,7 @@ def build(unity):
     overview, compiled, registers, cycles, amd, diagnoses, differences = [], [], [], [], [], [], []
     properties = []
     entries = {}
+    entry_context = {}
     for message in unity.get('warnings', []):
         diagnoses.append([None, None, 'Unity', message])
     for index, src in enumerate(unity.get('sources', []), 1):
@@ -144,6 +146,15 @@ def build(unity):
                 # A second Mali target, keyword or pass can reuse the same compiled shader.
                 key = (row.get('backend'), row.get('stage'), row.get('entry'), row['sha256'])
                 entries.setdefault(key, (ops, []))[1].append(str(rid))
+                context = entry_context.setdefault(key, {'files': [], 'lods': [], 'passes': []})
+                for field, value in (
+                        ('files', name),
+                        ('lods', None if kernel else row.get('lod')),
+                        ('passes', kernel or row.get('pass') or '<Unnamed Pass>')):
+                    if value is not None:
+                        value = str(value)
+                        if value not in context[field]:
+                            context[field].append(value)
             compiled.append(identity + [row.get('backend'), _STATUS.get(status, status),
                             row.get('entry'), core, asic, ops.get('moduleOps'),
                             ops.get('functionOps'), ops.get('imageOps87to99'), ops.get('source'),
@@ -208,20 +219,27 @@ def build(unity):
 
     base = ['编号', '文件', 'LOD', 'Pass / Kernel', '阶段', '关键词']
     targets = base + ['Mali', '变体']
+    shader = [_FINGERPRINT, '来源文件', 'LOD', 'Pass / Kernel', '阶段', '入口']
     ranks, categories, locations = [], [], []
     total = sum(ops['functionOps'] for ops, _ in entries.values())
     for key, (ops, ids) in entries.items():
         backend, stage, entry, sha = key
-        prefix = [sha[:12], stage, entry]
+        context = entry_context.get(key, {})
+        prefix = [sha[:12],
+                  ' / '.join(context.get('files') or []) or '—',
+                  ' / '.join(context.get('lods') or []) or '—',
+                  ' / '.join(context.get('passes') or []) or '—',
+                  stage, entry]
         mapped = add_instruction_rows(ops, prefix, categories, locations)
         count = ops['functionOps']
         ranks.append(prefix + [backend, count, 100.0 * count / total if total else None,
                                mapped, ', '.join(ids)])
-    ranks.sort(key=lambda row: -row[4])
-    categories.sort(key=lambda row: (-row[-1], -row[-3], row[0], row[3]))
+    ranks.sort(key=lambda row: -(row[-4] or 0))
+    stage_index = len(shader) - 2
+    entry_index = len(shader) - 1
+    categories.sort(key=lambda row: (-row[-1], -row[-3], row[0], row[stage_index]))
     locations.sort(key=lambda row: (-(row[-2] if row[-2] is not None else -1),
-                                    row[0], row[3], row[4]))
-    shader = ['产物指纹', '阶段', '入口']
+                                    row[0], row[stage_index], row[entry_index]))
     sections = [
         _section('Unity 源码分析', 'Unity {} · Android。每行对应一个阶段、关键词组合与分析目标。'
                  '同一编译产物可能对应多个目标，不能按行数推算打包变体数。'.format(
@@ -239,9 +257,10 @@ def build(unity):
                  '图像操作对应操作码 87–99。'
                  '编号在本报告内唯一，SubShader、Pass 和同名序号从 0 开始。',
                  base + ['后端', '编译', '入口', 'Mali', 'AMD', '模块', '函数体', '图像操作', '统计来源',
-                         'SubShader', 'Pass 索引', '同名序号', '产物指纹'],
+                         'SubShader', 'Pass 索引', '同名序号', _FINGERPRINT],
                  compiled, ['文件', 'LOD', '阶段', '后端', '编译'], links=True),
-        _section('Unity Shader 静态排行', '按后端、阶段、入口和完整产物指纹去重。静态占比按各入口的模块函数体指令数计算，'
+        _section('Unity Shader 静态排行', '按后端、阶段、入口和完整产物指纹去重。表中直接显示来源文件、LOD 和 Pass / Kernel，'
+                 '多个编译记录共用同一产物时用“ / ”合并。静态占比按各入口的模块函数体指令数计算，'
                  '多入口模块会按入口重复计入。编译编号对应上表。无行号映射时，已映射列显示破折号。',
                  shader + ['后端', '函数体指令', '静态占比 %', '已映射指令', '编译编号'],
                  ranks, ['阶段', '后端']),

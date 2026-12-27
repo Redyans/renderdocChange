@@ -23,9 +23,9 @@
  ******************************************************************************/
 
 #include "ShaderViewer.h"
-#include <climits>
 #include <QComboBox>
 #include <QCryptographicHash>
+#include <QDockWidget>
 #include <QFile>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -34,28 +34,124 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QListWidget>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
 #include <QShortcut>
-#include <QSplitter>
+#include <QSignalBlocker>
+#include <QTextCodec>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <algorithm>
+#include <climits>
 #include "Code/CodeEditorService.h"
 #include "Code/Resources.h"
 #include "Code/ScintillaSyntax.h"
-#include "ShaderPerformance.h"
 #include "Widgets/Extended/RDLabel.h"
 #include "Widgets/FindReplace.h"
 #include "scintilla/include/SciLexer.h"
 #include "scintilla/include/qt/ScintillaEdit.h"
 #include "toolwindowmanager/ToolWindowManager.h"
 #include "toolwindowmanager/ToolWindowManagerArea.h"
+#include "ShaderPerformance.h"
+#include "ShaderSourceExplorer.h"
 #include "ui_ShaderViewer.h"
+
+#if defined(Q_OS_WIN)
+namespace
+{
+// The dock belongs to one shader tab. The main application layout must never own it or
+// restore it separately from the editor and its capture.
+class ShaderPanelHost final : public QMainWindow
+{
+public:
+  ShaderPanelHost(QWidget *viewer, QWidget *editor, QDockWidget *panel)
+      : QMainWindow(viewer), m_Panel(panel)
+  {
+    setWindowFlags(Qt::Widget);
+    setAnimated(false);
+    setCentralWidget(editor);
+    m_Panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    // i18n-ignore: Stable Qt dock identity used by QMainWindow::saveState.
+    m_Panel->setObjectName(lit("ShaderPerformanceDock"));
+    addDockWidget(Qt::RightDockWidgetArea, m_Panel);
+  }
+
+  ~ShaderPanelHost() override
+  {
+    if(!m_Initialized)
+      return;
+
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    // i18n-ignore: Private layout and geometry keys.
+    settings.setValue(lit("layout"), saveState(1));
+    if(m_Panel->isFloating())
+    {
+      // i18n-ignore: Private geometry key.
+      settings.setValue(lit("geometry"), m_Panel->saveGeometry());
+      // i18n-ignore: Private visibility key.
+      settings.setValue(lit("visible"), m_ResumeFloating || !m_Panel->isHidden());
+    }
+  }
+
+protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QMainWindow::showEvent(event);
+    if(!m_Initialized)
+    {
+      m_Initialized = true;
+      QSettings settings(settingsPath(), QSettings::IniFormat);
+      // i18n-ignore: Private layout and geometry keys.
+      const QByteArray state = settings.value(lit("layout")).toByteArray();
+      if(state.isEmpty() || !restoreState(state, 1))
+        resizeDocks({m_Panel}, {qMin(470, width() / 2)}, Qt::Horizontal);
+      if(m_Panel->isFloating())
+      {
+        // i18n-ignore: Geometry key. Qt constrains the restored window to available displays.
+        m_Panel->restoreGeometry(settings.value(lit("geometry")).toByteArray());
+        // i18n-ignore: Private visibility key.
+        m_Panel->setVisible(settings.value(lit("visible"), true).toBool());
+      }
+    }
+    else if(m_ResumeFloating)
+    {
+      m_ResumeFloating = false;
+      m_Panel->show();
+    }
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    // A floating tool is a top-level window. Hide it on tab switches without reopening a
+    // panel explicitly closed by the user.
+    if(m_Panel->isFloating() && m_Panel->isVisible())
+    {
+      m_ResumeFloating = true;
+      m_Panel->hide();
+    }
+    QMainWindow::hideEvent(event);
+  }
+
+private:
+  static QString settingsPath()
+  {
+    // i18n-ignore: Per-profile settings filename.
+    return ConfigFilePath(lit("shader-performance.ini"));
+  }
+
+  QDockWidget *m_Panel;
+  bool m_Initialized = false;
+  bool m_ResumeFloating = false;
+};
+}
+#endif
 
 #if defined(RELEASE)
 #define SHADER_VARIABLE_CHANGE_CONSISTENCY_CHECKS 0
@@ -656,115 +752,76 @@ void ShaderViewer::cacheResources()
   m_ReadWriteResources = m_Ctx.CurPipelineState().GetReadWriteResources(m_Stage, false);
 }
 
-void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeline,
-                               ShaderDebugTrace *trace, const QString &debugContext)
+void ShaderViewer::requestDisassembly()
 {
-  m_ShaderDetails = shader ? std::make_shared<ShaderReflection>(*shader) : nullptr;
-  m_Pipeline = pipeline;
-  m_Trace = trace;
-  m_Stage = ShaderStage::Vertex;
-  m_DebugContext = debugContext;
+  const ResourceId pipeline = m_Pipeline;
+  const quint64 request = ++m_DisassemblyRequest;
+  QPointer<ShaderViewer> me(this);
+  const auto shaderDetails = m_ShaderDetails;
 
-  // no recompilation happening, hide that group
-  ui->compilationGroup->hide();
+  m_Ctx.Replay().AsyncInvoke([me, this, shaderDetails, pipeline, request](IReplayController *r) {
+    if(!me)
+      return;
 
-  // no replacing allowed, stay in find mode
-  m_FindReplace->allowUserModeChange(false);
+    rdcarray<rdcstr> targets = r->GetDisassemblyTargets(pipeline != ResourceId());
+    rdcarray<rdcstr> pipelineTargets;
 
-  if(!m_ShaderDetails)
-    m_Trace = NULL;
+    if(pipeline == ResourceId())
+    {
+      pipelineTargets = r->GetDisassemblyTargets(true);
 
-  if(m_ShaderDetails)
-  {
-    m_Stage = m_ShaderDetails->stage;
-
-    QPointer<ShaderViewer> me(this);
-    const auto shaderDetails = m_ShaderDetails;
-
-    m_Ctx.Replay().AsyncInvoke([me, this, shaderDetails, pipeline](IReplayController *r) {
-      if(!me)
-        return;
-
-      rdcarray<rdcstr> targets = r->GetDisassemblyTargets(pipeline != ResourceId());
-      rdcarray<rdcstr> pipelineTargets;
-
-      if(pipeline == ResourceId())
+      if(pipelineTargets.size() > targets.size())
       {
-        pipelineTargets = r->GetDisassemblyTargets(true);
-
-        if(pipelineTargets.size() > targets.size())
-        {
-          pipelineTargets.removeIf([&targets](const rdcstr &t) { return targets.contains(t); });
-        }
-        else
-          pipelineTargets.clear();
+        pipelineTargets.removeIf([&targets](const rdcstr &t) { return targets.contains(t); });
       }
+      else
+        pipelineTargets.clear();
+    }
 
-      rdcstr disasm = r->DisassembleShader(pipeline, shaderDetails.get(), "");
+    rdcstr disasm = r->DisassembleShader(pipeline, shaderDetails.get(), "");
 
-      if(!me)
+    if(!me)
+      return;
+
+    GUIInvoke::call(this, [this, targets, pipelineTargets, disasm, request, shaderDetails]() {
+      if(request != m_DisassemblyRequest || m_ShaderDetails != shaderDetails)
         return;
+      const QSignalBlocker blockSignals(m_DisassemblyType);
+      m_PipelineTargets = pipelineTargets;
+      QStringList targetNames;
+      for(int i = 0; i < targets.count(); i++)
+      {
+        QString target = targets[i];
+        targetNames << QString(targets[i]);
 
-      GUIInvoke::call(this, [this, targets, pipelineTargets, disasm]() {
-        m_PipelineTargets = pipelineTargets;
-        QStringList targetNames;
-        for(int i = 0; i < targets.count(); i++)
+        if(i == 0)
         {
-          QString target = targets[i];
-          targetNames << QString(targets[i]);
-
-          if(i == 0)
+          // add any custom decompiling tools we have after the first one
+          for(const ShaderProcessingTool &d : m_Ctx.Config().ShaderProcessors)
           {
-            // add any custom decompiling tools we have after the first one
-            for(const ShaderProcessingTool &d : m_Ctx.Config().ShaderProcessors)
-            {
-              if(d.input == m_ShaderDetails->encoding && IsTextRepresentation(d.output))
-                targetNames << targetName(d);
-            }
+            if(d.input == m_ShaderDetails->encoding && IsTextRepresentation(d.output))
+              targetNames << targetName(d);
           }
         }
+      }
 
-        if(!m_PipelineTargets.empty())
-          targetNames << tr("More disassembly formats...");
+      if(!m_PipelineTargets.empty())
+        targetNames << tr("More disassembly formats...");
 
-        m_DisassemblyType->clear();
-        m_DisassemblyType->addItems(targetNames);
-        m_DisassemblyType->setCurrentIndex(0);
-        QObject::connect(m_DisassemblyType, OverloadedSlot<int>::of(&QComboBox::currentIndexChanged),
-                         this, &ShaderViewer::disassemble_typeChanged);
-
-        // read-only applies to us too!
-        m_DisassemblyView->setReadOnly(false);
-        SetTextAndUpdateMargin0(m_DisassemblyView, disasm);
-        m_DisassemblyView->setReadOnly(true);
-      });
+      m_DisassemblyType->clear();
+      m_DisassemblyType->addItems(targetNames);
+      m_DisassemblyType->setCurrentIndex(0);
+      // read-only applies to us too!
+      m_DisassemblyView->setReadOnly(false);
+      SetTextAndUpdateMargin0(m_DisassemblyView, disasm);
+      m_DisassemblyView->setReadOnly(true);
+      m_DisassemblyView->emptyUndoBuffer();
     });
-  }
+  });
+}
 
-  updateWindowTitle();
-
-  // we always want to highlight words/registers
-  QObject::connect(m_DisassemblyView, &ScintillaEdit::buttonReleased, this,
-                   &ShaderViewer::disassembly_buttonReleased);
-
-  if(m_Trace)
-  {
-    if(m_Stage == ShaderStage::Vertex)
-    {
-      ANALYTIC_SET(ShaderDebug.Vertex, true);
-    }
-    else if(m_Stage == ShaderStage::Pixel)
-    {
-      ANALYTIC_SET(ShaderDebug.Pixel, true);
-    }
-    else if(m_Stage == ShaderStage::Compute)
-    {
-      ANALYTIC_SET(ShaderDebug.Compute, true);
-    }
-
-    m_DisassemblyFrame->layout()->removeWidget(m_DisassemblyToolbar);
-  }
-
+void ShaderViewer::populateShaderFiles()
+{
   if(m_ShaderDetails && !m_ShaderDetails->debugInfo.files.isEmpty())
   {
     updateWindowTitle();
@@ -796,7 +853,7 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
           m_ShaderDetails->debugInfo.encoding == ShaderEncoding::GLSL
               ? lit("glsl")
               : (m_ShaderDetails->debugInfo.encoding == ShaderEncoding::Slang ? lit("slang")
-                                                                               : lit("hlsl")));
+                                                                              : lit("hlsl")));
 
       if(sel == NULL)
         sel = scintilla;
@@ -807,9 +864,9 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
 
         if(m_ShaderDetails->debugInfo.entryLocation.lineStart > 0)
         {
-          GUIInvoke::defer(scintilla, [scintilla, this]() {
-            EnsureLineScrolled(scintilla, m_ShaderDetails->debugInfo.entryLocation.lineStart);
-          });
+          const int line = int(m_ShaderDetails->debugInfo.entryLocation.lineStart);
+          GUIInvoke::defer(scintilla,
+                           [scintilla, line, this]() { EnsureLineScrolled(scintilla, line); });
         }
       }
 
@@ -824,6 +881,145 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
 
     ToolWindowManager::raiseToolWindow(sel);
   }
+
+  // OpenGL can supply the original concatenated GLSL without a populated debug file.
+  // Preserve debug file indices, skip binary data, and keep the disassembly tab available.
+  if(m_ShaderDetails && !m_Trace && m_ShaderDetails->encoding == ShaderEncoding::GLSL &&
+     !m_ShaderDetails->rawBytes.empty() && m_ShaderDetails->rawBytes.size() <= size_t(INT_MAX) &&
+     std::none_of(m_FileScintillas.cbegin(), m_FileScintillas.cend(),
+                  [](ScintillaEdit *editor) { return editor != NULL; }))
+  {
+    const bytebuf &bytes = m_ShaderDetails->rawBytes;
+    int size = int(bytes.size());
+    while(size > 0 && bytes[size - 1] == 0)
+      --size;
+    QTextCodec::ConverterState state;
+    const QString text = QTextCodec::codecForName("UTF-8")->toUnicode(
+        reinterpret_cast<const char *>(bytes.data()), size, &state);
+    if(!state.invalidChars && !state.remainingChars && !text.contains(QChar::Null) &&
+       !text.trimmed().isEmpty())
+    {
+      // i18n-ignore: Synthetic filename matches the OpenGL reflection backend.
+      const QString name = lit("main.glsl");
+      ScintillaEdit *source = AddFileScintilla(name, text, ShaderEncoding::GLSL);
+      static_cast<QWidget *>(source)->setProperty("filename", name);
+      // i18n-ignore: Language server protocol identifier.
+      m_CodeEditorService->registerEditor(source, name, lit("glsl"));
+      m_FileScintillas.push_back(source);
+      ToolWindowManager::raiseToolWindow(source);
+    }
+  }
+}
+
+void ShaderViewer::populateSignatures()
+{
+  ui->inputSig->clear();
+  ui->outputSig->clear();
+  if(m_ShaderDetails)
+  {
+    for(const SigParameter &s : m_ShaderDetails->inputSignature)
+    {
+      QString name = s.varName.isEmpty() ? QString(s.semanticName)
+                                         : QFormatStr("%1 (%2)").arg(s.varName).arg(s.semanticName);
+      if(s.semanticName.isEmpty())
+        name = s.varName;
+
+      QString semIdx = s.needSemanticIndex ? QString::number(s.semanticIndex) : QString();
+
+      QString regIdx =
+          s.systemValue == ShaderBuiltin::Undefined ? QString::number(s.regIndex) : lit("-");
+
+      ui->inputSig->addTopLevelItem(new RDTreeWidgetItem(
+          {name, semIdx, regIdx, TypeString(s), ToQStr(s.systemValue),
+           GetComponentString(s.regChannelMask), GetComponentString(s.channelUsedMask)}));
+    }
+
+    bool multipleStreams = false;
+    for(const SigParameter &s : m_ShaderDetails->outputSignature)
+    {
+      if(s.stream > 0)
+      {
+        multipleStreams = true;
+        break;
+      }
+    }
+
+    for(const SigParameter &s : m_ShaderDetails->outputSignature)
+    {
+      QString name = s.varName.isEmpty() ? QString(s.semanticName)
+                                         : QFormatStr("%1 (%2)").arg(s.varName).arg(s.semanticName);
+      if(s.semanticName.isEmpty())
+        name = s.varName;
+
+      if(multipleStreams)
+        name = tr("Stream %1 : %2").arg(s.stream).arg(name);
+      if(s.perPrimitiveRate)
+        name += tr(" (Per-Prim)");
+
+      QString semIdx = s.needSemanticIndex ? QString::number(s.semanticIndex) : QString();
+
+      QString regIdx =
+          s.systemValue == ShaderBuiltin::Undefined ? QString::number(s.regIndex) : lit("-");
+
+      ui->outputSig->addTopLevelItem(new RDTreeWidgetItem(
+          {name, semIdx, regIdx, TypeString(s), ToQStr(s.systemValue),
+           GetComponentString(s.regChannelMask), GetComponentString(s.channelUsedMask)}));
+    }
+  }
+}
+
+void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeline,
+                               ShaderDebugTrace *trace, const QString &debugContext)
+{
+  m_ShaderDetails = shader ? std::make_shared<ShaderReflection>(*shader) : nullptr;
+  m_Pipeline = pipeline;
+  m_Trace = trace;
+  m_Stage = ShaderStage::Vertex;
+  m_DebugContext = debugContext;
+
+  // no recompilation happening, hide that group
+  ui->compilationGroup->hide();
+
+  // no replacing allowed, stay in find mode
+  m_FindReplace->allowUserModeChange(false);
+
+  if(!m_ShaderDetails)
+    m_Trace = NULL;
+
+  if(m_ShaderDetails)
+  {
+    m_Stage = m_ShaderDetails->stage;
+
+    QObject::connect(m_DisassemblyType, OverloadedSlot<int>::of(&QComboBox::currentIndexChanged),
+                     this, &ShaderViewer::disassemble_typeChanged);
+    requestDisassembly();
+  }
+
+  updateWindowTitle();
+
+  // we always want to highlight words/registers
+  QObject::connect(m_DisassemblyView, &ScintillaEdit::buttonReleased, this,
+                   &ShaderViewer::disassembly_buttonReleased);
+
+  if(m_Trace)
+  {
+    if(m_Stage == ShaderStage::Vertex)
+    {
+      ANALYTIC_SET(ShaderDebug.Vertex, true);
+    }
+    else if(m_Stage == ShaderStage::Pixel)
+    {
+      ANALYTIC_SET(ShaderDebug.Pixel, true);
+    }
+    else if(m_Stage == ShaderStage::Compute)
+    {
+      ANALYTIC_SET(ShaderDebug.Compute, true);
+    }
+
+    m_DisassemblyFrame->layout()->removeWidget(m_DisassemblyToolbar);
+  }
+
+  populateShaderFiles();
 
   // hide edit buttons
   ui->refresh->hide();
@@ -1352,59 +1548,7 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
     for(int i = 0; i < ui->outputSig->header()->count(); i++)
       ui->outputSig->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
 
-    if(m_ShaderDetails)
-    {
-      for(const SigParameter &s : m_ShaderDetails->inputSignature)
-      {
-        QString name = s.varName.isEmpty()
-                           ? QString(s.semanticName)
-                           : QFormatStr("%1 (%2)").arg(s.varName).arg(s.semanticName);
-        if(s.semanticName.isEmpty())
-          name = s.varName;
-
-        QString semIdx = s.needSemanticIndex ? QString::number(s.semanticIndex) : QString();
-
-        QString regIdx =
-            s.systemValue == ShaderBuiltin::Undefined ? QString::number(s.regIndex) : lit("-");
-
-        ui->inputSig->addTopLevelItem(new RDTreeWidgetItem(
-            {name, semIdx, regIdx, TypeString(s), ToQStr(s.systemValue),
-             GetComponentString(s.regChannelMask), GetComponentString(s.channelUsedMask)}));
-      }
-
-      bool multipleStreams = false;
-      for(const SigParameter &s : m_ShaderDetails->outputSignature)
-      {
-        if(s.stream > 0)
-        {
-          multipleStreams = true;
-          break;
-        }
-      }
-
-      for(const SigParameter &s : m_ShaderDetails->outputSignature)
-      {
-        QString name = s.varName.isEmpty()
-                           ? QString(s.semanticName)
-                           : QFormatStr("%1 (%2)").arg(s.varName).arg(s.semanticName);
-        if(s.semanticName.isEmpty())
-          name = s.varName;
-
-        if(multipleStreams)
-          name = tr("Stream %1 : %2").arg(s.stream).arg(name);
-        if(s.perPrimitiveRate)
-          name += tr(" (Per-Prim)");
-
-        QString semIdx = s.needSemanticIndex ? QString::number(s.semanticIndex) : QString();
-
-        QString regIdx =
-            s.systemValue == ShaderBuiltin::Undefined ? QString::number(s.regIndex) : lit("-");
-
-        ui->outputSig->addTopLevelItem(new RDTreeWidgetItem(
-            {name, semIdx, regIdx, TypeString(s), ToQStr(s.systemValue),
-             GetComponentString(s.regChannelMask), GetComponentString(s.channelUsedMask)}));
-      }
-    }
+    populateSignatures();
 
     ui->inputSig->setWindowTitle(tr("Input Signature"));
     ui->docking->addToolWindow(ui->inputSig, ToolWindowManager::AreaReference(
@@ -1427,49 +1571,41 @@ void ShaderViewer::debugShader(const ShaderReflection *shader, ResourceId pipeli
         (m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan &&
          m_ShaderDetails->encoding == ShaderEncoding::SPIRV)))
     {
-      QSplitter *split = new QSplitter(Qt::Horizontal, this);
       layout()->removeWidget(ui->docking);
-      split->addWidget(ui->docking);
-      m_Performance = new ShaderPerformance(m_Ctx, m_ShaderDetails, m_FileScintillas, split);
-      connect(m_Performance, &ShaderPerformance::sourceLineSelected, this,
-              [this](const QString &file, int line) {
-                if(!m_ShaderDetails || line <= 0)
-                  return;
-                const QString target = QDir::cleanPath(file);
-                int match = -1;
-                for(int i = 0; i < m_ShaderDetails->debugInfo.files.count(); ++i)
-                {
-                  const QString source =
-                      QDir::cleanPath(QString(m_ShaderDetails->debugInfo.files[i].filename));
-                  if(source.compare(target, Qt::CaseInsensitive) == 0)
-                  {
-                    match = i;
-                    break;
-                  }
-                }
-                if(match < 0 && m_ShaderDetails->debugInfo.files.count() == 1)
-                  match = 0;
-                if(match < 0 || match >= m_FileScintillas.count() || !m_FileScintillas[match])
-                  return;
-                ScintillaEdit *editor = m_FileScintillas[match];
-                const int targetLine = qMax(0, line - 1);
-                const int start = int(editor->positionFromLine(targetLine));
-                const int end = int(editor->positionFromLine(targetLine + 1));
-                editor->setSelection(start, qMax(start, end));
-                EnsureLineScrolled(editor, targetLine);
-                ToolWindowManager::raiseToolWindow(editor);
-              });
-      split->addWidget(m_Performance);
-      split->setStretchFactor(0, 1);
-      split->setChildrenCollapsible(false);
-      split->setSizes({700, 470});
-      layout()->addWidget(split);
+      QDockWidget *panel = new QDockWidget(tr("Shader performance"), this);
+      m_Performance = new ShaderPerformance(m_Ctx, m_ShaderDetails, m_FileScintillas, panel);
+      m_Performance->setReportCapture([this]() { return explorerCapture(); });
+      panel->setWidget(m_Performance);
+      layout()->addWidget(new ShaderPanelHost(this, ui->docking, panel));
+      connect(
+          m_Performance, &ShaderPerformance::sourceLineSelected, this,
+          [this](const QString &file, int line) {
+            if(file.isEmpty() || line <= 0)
+              return;
+            // ShaderPerformance resolves its source to the registered editor filename,
+            // including the view-only fallback when the reflection has no source files.
+            for(ScintillaEdit *editor : m_FileScintillas)
+            {
+              if(!editor || static_cast<QWidget *>(editor)->property("filename").toString() != file)
+                continue;
+              if(line > editor->lineCount())
+                return;
+              const int targetLine = line - 1;
+              ToolWindowManager::raiseToolWindow(editor);
+              editor->setSelection(editor->positionFromLine(targetLine),
+                                   editor->lineEndPosition(targetLine));
+              EnsureLineScrolled(editor, targetLine);
+              return;
+            }
+          });
       QToolButton *toggle = new QToolButton(ui->toolbar);
-      toggle->setText(tr("Shader performance"));
-      toggle->setCheckable(true);
-      toggle->setChecked(true);
+      toggle->setDefaultAction(panel->toggleViewAction());
+      toggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+      panel->toggleViewAction()->setToolTip(
+          tr("Drag the panel title to move it. Double-click to float or dock. Drag the divider to "
+             "resize."));
       ui->horizontalLayout_5->insertWidget(0, toggle);
-      connect(toggle, &QToolButton::toggled, m_Performance, &QWidget::setVisible);
+      configureDrawFollowing();
     }
 #endif
   }
@@ -1604,7 +1740,7 @@ void ShaderViewer::UpdateBookmarkMenu(QMenu *menu, QAction *nextAction, QAction 
 
     QString name = QFormatStr("%1:%2 - %3").arg(filename).arg(lineNumber + 1).arg(textLine);
     QAction *action = new QAction(name, menu);
-    QObject::connect(action, &QAction::triggered, [cur, lineNumber]() { cur->gotoLine(lineNumber); });
+    QObject::connect(action, &QAction::triggered, cur, [cur, lineNumber]() { cur->gotoLine(lineNumber); });
     menu->addAction(action);
 
     if(++numAddedBookmarks >= BOOKMARK_MAX_MENU_ENTRY_COUNT)
@@ -1820,13 +1956,223 @@ void ShaderViewer::OnCaptureLoaded()
 
 void ShaderViewer::OnCaptureClosed()
 {
+  if(m_FollowTimer)
+    m_FollowTimer->stop();
+  ++m_DisassemblyRequest;
+  if(m_SourceExplorer)
+    m_SourceExplorer->close();
   if(m_Performance)
     m_Performance->cancelScan();
   ToolWindowManager::closeToolWindow(this);
 }
 
+void ShaderViewer::clearShaderFiles()
+{
+  ++m_DisassemblyRequest;
+  m_Performance->clearBinding();
+  m_FindEditor.clear();
+  closeFindOverlay();
+  m_FindAllResults.clear();
+  m_Bookmarks.clear();
+  m_DisassemblyView->markerDeleteAll(BOOKMARK_MARKER);
+  m_TextAttachmentSelecting = false;
+  m_TextAttachmentEditor.clear();
+  m_TextAttachmentSelection = TextAttachmentSelection();
+  if(m_AddToChatButton)
+    m_AddToChatButton->hide();
+  if(debugInfoLog)
+    on_toggleLog_clicked();
+  if(m_ShaderFileList)
+  {
+    m_ShaderFileList->blockSignals(true);
+    ui->docking->removeToolWindow(m_ShaderFileList);
+    m_ShaderFileList = NULL;
+  }
+
+  // removeToolWindow destroys the widget synchronously. Remove all references first.
+  m_FileScintillas.clear();
+  const QList<ScintillaEdit *> editors = m_Scintillas;
+  for(ScintillaEdit *editor : editors)
+  {
+    if(editor == m_DisassemblyView)
+      continue;
+    m_Scintillas.removeOne(editor);
+    m_CodeEditorService->unregisterEditor(editor);
+    editor->removeEventFilter(this);
+    disconnect(editor, NULL, this, NULL);
+    ui->docking->removeToolWindow(editor);
+  }
+  for(ScintillaEdit *editor : {m_DisassemblyView, m_FindResults})
+  {
+    const QSignalBlocker block(editor);
+    editor->setReadOnly(false);
+    editor->clearAll();
+    editor->emptyUndoBuffer();
+    editor->setReadOnly(true);
+  }
+  const QSignalBlocker block(m_DisassemblyType);
+  m_DisassemblyType->clear();
+  m_PipelineTargets.clear();
+}
+
+QJsonObject ShaderViewer::explorerCapture() const
+{
+  QJsonObject capture = m_Performance->explorerData();
+  if(capture.isEmpty() || !m_BoundEvent)
+    return capture;
+  QStringList markers;
+  const ActionDescription *action = m_Ctx.GetAction(m_BoundEvent);
+  for(const ActionDescription *p = action ? action->parent : NULL; p; p = p->parent)
+    markers.prepend(p->GetName(m_Ctx.GetStructuredFile()));
+  capture[QStringLiteral("captureContext")] = markers.join(QStringLiteral(" / "));
+  capture[QStringLiteral("captureEID")] = int(m_BoundEvent);
+  return capture;
+}
+
+void ShaderViewer::configureDrawFollowing()
+{
+  m_FollowDraw = new QToolButton(ui->toolbar);
+  m_FollowDraw->setObjectName(QStringLiteral("taFollowDraw"));
+  m_FollowDraw->setText(tr("Follow draw"));
+  m_FollowDraw->setToolTip(
+      tr("Follow the selected draw or dispatch. Turn off to keep this shader."));
+  m_FollowDraw->setCheckable(true);
+  ui->horizontalLayout_5->insertWidget(1, m_FollowDraw);
+  if(m_Stage != ShaderStage::Compute)
+    m_GraphicsStage = m_Stage;
+
+  // A shader opened independently from the resource inspector may not belong to this draw.
+  const ShaderReflection *bound = m_Ctx.CurPipelineState().GetShaderReflection(m_Stage);
+  if(bound && bound->resourceId == m_ShaderDetails->resourceId &&
+     bound->entryPoint == m_ShaderDetails->entryPoint)
+  {
+    m_BoundEvent = m_Ctx.CurEvent();
+    m_Performance->bindReportPair(m_BoundEvent, m_Stage);
+    m_FollowDraw->setChecked(true);
+  }
+  m_FollowTimer = new QTimer(this);
+  m_FollowTimer->setSingleShot(true);
+  connect(m_FollowTimer, &QTimer::timeout, this, &ShaderViewer::followCurrentDraw);
+  connect(m_FollowDraw, &QToolButton::toggled, this, [this](bool enabled) {
+    m_FollowTimer->stop();
+    if(enabled)
+      followCurrentDraw();
+  });
+  connect(m_Performance, &ShaderPerformance::stageRequested, this, [this](int stage) {
+    if(ShaderStage(stage) != ShaderStage::Compute)
+      m_GraphicsStage = ShaderStage(stage);
+    m_FollowTimer->stop();
+    followCurrentDraw();
+  });
+  auto showSource = [this]() {
+    if(m_SourceExplorer)
+    {
+      if(m_SourceExplorer->isMinimized())
+        m_SourceExplorer->showNormal();
+      m_SourceExplorer->raise();
+      m_SourceExplorer->activateWindow();
+    }
+    else
+      m_SourceExplorer = ShaderSourceExplorer::open(this, m_Ctx, explorerCapture());
+  };
+  connect(m_Performance, &ShaderPerformance::explorerRequested, this, showSource);
+  connect(m_Performance, &ShaderPerformance::unityCompareRequested, this,
+          [this, showSource](const QString &revision) {
+            showSource();
+            ShaderSourceExplorer::compare(m_SourceExplorer, revision);
+          });
+  connect(m_Performance, &ShaderPerformance::analysisReady, this, [this]() {
+    if(m_SourceExplorer)
+      ShaderSourceExplorer::updateCapture(m_SourceExplorer, explorerCapture());
+  });
+}
+
+void ShaderViewer::followCurrentDraw()
+{
+  if(!m_Ctx.IsCaptureLoaded())
+    return;
+  if(m_ContextActive)
+  {
+    m_FollowTimer->start(80);
+    return;
+  }
+  const uint32_t eid = m_Ctx.CurEvent();
+  const ActionDescription *action = m_Ctx.GetAction(eid);
+  const bool draw =
+      action && bool(action->flags & (ActionFlags::Drawcall | ActionFlags::MeshDispatch));
+  const bool dispatch = action && bool(action->flags & ActionFlags::Dispatch);
+  const PipeState &pipe = m_Ctx.CurPipelineState();
+  ShaderStage stage = dispatch ? ShaderStage::Compute : m_GraphicsStage;
+  const ShaderReflection *shader = draw || dispatch ? pipe.GetShaderReflection(stage) : NULL;
+  if(draw && !shader)
+  {
+    // Depth-only draws may have no fragment shader. Restore the requested stage on the next draw.
+    for(ShaderStage fallback : {ShaderStage::Pixel, ShaderStage::Vertex, ShaderStage::Mesh})
+    {
+      shader = pipe.GetShaderReflection(fallback);
+      if(shader)
+        break;
+    }
+  }
+  const ResourceId pipeline =
+      dispatch ? pipe.GetComputePipelineObject() : pipe.GetGraphicsPipelineObject();
+  const bool same = shader && m_ShaderDetails && m_Stage == shader->stage &&
+                    m_Pipeline == pipeline && shader->resourceId == m_ShaderDetails->resourceId &&
+                    shader->entryPoint == m_ShaderDetails->entryPoint &&
+                    shader->encoding == m_ShaderDetails->encoding &&
+                    shader->rawBytes == m_ShaderDetails->rawBytes;
+  const uint32_t previous = m_BoundEvent;
+  m_BoundEvent = shader ? eid : 0;
+  m_Performance->bindReportPair(m_BoundEvent, shader ? shader->stage : stage);
+  if(same)
+  {
+    m_Performance->updateTiming();
+    if(m_SourceExplorer && previous != eid)
+      ShaderSourceExplorer::follow(m_SourceExplorer, explorerCapture(), true);
+    updateWindowTitle();
+    return;
+  }
+  if(!shader && !m_ShaderDetails)
+    return;
+
+  // Never retain a pointer into the replay publication across Qt events or worker requests.
+  const auto owned = shader ? std::make_shared<ShaderReflection>(*shader) : nullptr;
+  const bool assemblyVisible = m_DisassemblyFrame->isVisible() && !m_FileScintillas.isEmpty();
+  clearShaderFiles();
+  m_ShaderDetails = owned;
+  m_Pipeline = owned ? pipeline : ResourceId();
+  populateSignatures();
+  if(owned)
+  {
+    m_Stage = owned->stage;
+    requestDisassembly();
+    populateShaderFiles();
+    if(assemblyVisible)
+      ToolWindowManager::raiseToolWindow(m_DisassemblyFrame);
+    updateWindowTitle();
+    m_Performance->bindShader(owned, m_FileScintillas);
+  }
+  else
+  {
+    setWindowTitle(tr("No shader bound"));
+    m_DisassemblyView->setReadOnly(false);
+    SetTextAndUpdateMargin0(m_DisassemblyView,
+                            tr("Select a draw or dispatch in the Event Browser."));
+    m_DisassemblyView->setReadOnly(true);
+    m_DisassemblyView->emptyUndoBuffer();
+    ToolWindowManager::raiseToolWindow(m_DisassemblyFrame);
+  }
+  if(m_SourceExplorer)
+    ShaderSourceExplorer::follow(m_SourceExplorer, explorerCapture());
+}
+
 void ShaderViewer::OnEventChanged(uint32_t eventId)
 {
+  if(m_FollowDraw && m_FollowDraw->isChecked())
+  {
+    m_FollowTimer->start(60);
+    return;
+  }
   if(m_Performance)
     m_Performance->updateTiming();
   updateDebugState();
@@ -2685,6 +3031,7 @@ void ShaderViewer::disassemble_typeChanged(int index)
   if(m_ShaderDetails == NULL)
     return;
 
+  const quint64 request = ++m_DisassemblyRequest;
   QString targetStr = m_DisassemblyType->currentText();
 
   for(const ShaderProcessingTool &disasm : m_Ctx.Config().ShaderProcessors)
@@ -2692,7 +3039,10 @@ void ShaderViewer::disassemble_typeChanged(int index)
     if(targetStr == targetName(disasm))
     {
       const auto shaderDetails = m_ShaderDetails;
+      QPointer<ShaderViewer> guard(this);
       ShaderToolOutput out = disasm.DisassembleShader(this, shaderDetails.get(), "");
+      if(!guard || request != m_DisassemblyRequest || m_ShaderDetails != shaderDetails)
+        return;
 
       rdcstr text;
 
@@ -2733,22 +3083,25 @@ void ShaderViewer::disassemble_typeChanged(int index)
   const auto shaderDetails = m_ShaderDetails;
   const ResourceId pipeline = m_Pipeline;
 
-  m_Ctx.Replay().AsyncInvoke([me, this, targetStr, shaderDetails, pipeline](IReplayController *r) {
-    if(!me)
-      return;
+  m_Ctx.Replay().AsyncInvoke(
+      [me, this, targetStr, shaderDetails, pipeline, request](IReplayController *r) {
+        if(!me)
+          return;
 
-    rdcstr disasm = r->DisassembleShader(pipeline, shaderDetails.get(), targetStr);
+        rdcstr disasm = r->DisassembleShader(pipeline, shaderDetails.get(), targetStr);
 
-    if(!me)
-      return;
+        if(!me)
+          return;
 
-    GUIInvoke::call(this, [this, disasm]() {
-      m_DisassemblyView->setReadOnly(false);
-      SetTextAndUpdateMargin0(m_DisassemblyView, disasm);
-      m_DisassemblyView->setReadOnly(true);
-      m_DisassemblyView->emptyUndoBuffer();
-    });
-  });
+        GUIInvoke::call(this, [this, disasm, shaderDetails, request]() {
+          if(request != m_DisassemblyRequest || m_ShaderDetails != shaderDetails)
+            return;
+          m_DisassemblyView->setReadOnly(false);
+          SetTextAndUpdateMargin0(m_DisassemblyView, disasm);
+          m_DisassemblyView->setReadOnly(true);
+          m_DisassemblyView->emptyUndoBuffer();
+        });
+      });
 }
 
 void ShaderViewer::watch_keyPress(QKeyEvent *event)
@@ -3557,9 +3910,12 @@ QString ShaderViewer::targetName(const ShaderProcessingTool &disasm)
 void ShaderViewer::addFileList()
 {
   QListWidget *list = new QListWidget(this);
+  m_ShaderFileList = list;
   list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   list->setSelectionMode(QAbstractItemView::SingleSelection);
-  QObject::connect(list, &QListWidget::currentRowChanged, [this](int idx) {
+  QObject::connect(list, &QListWidget::currentRowChanged, this, [this](int idx) {
+    if(idx < 0 || idx >= m_Scintillas.size())
+      return;
     QWidget *raiseWidget = m_Scintillas[idx];
     if(m_Scintillas[idx] == m_DisassemblyView)
       raiseWidget = m_DisassemblyFrame;

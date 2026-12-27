@@ -1535,11 +1535,25 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
         checkString.push_back(c);
       }
 
-      if(!checkString.contains("enable_gpu_debug_layers=1") ||
-         !checkString.contains("gpu_debug_app=" + packageName) ||
-         !checkString.contains("gpu_debug_layer_app=" + layerPackage) ||
-         !checkString.contains("gpu_debug_layers=" RENDERDOC_VULKAN_LAYER_NAME) ||
-         !checkString.contains("gpu_debug_layers_gles=" RENDERDOC_ANDROID_LIBRARY))
+      const bool gpuLayersEnabled = checkString.contains("enable_gpu_debug_layers=1");
+      const bool targetPackageConfigured = checkString.contains("gpu_debug_app=" + packageName);
+      const bool layerPackageConfigured = checkString.contains("gpu_debug_layer_app=" + layerPackage);
+      const bool vulkanLayerConfigured =
+          checkString.contains("gpu_debug_layers=" RENDERDOC_VULKAN_LAYER_NAME);
+      const bool glesLayerConfigured =
+          checkString.contains("gpu_debug_layers_gles=" RENDERDOC_ANDROID_LIBRARY);
+      const bool layerSettingsVerified = gpuLayersEnabled && targetPackageConfigured &&
+                                         layerPackageConfigured && vulkanLayerConfigured &&
+                                         glesLayerConfigured;
+
+      RDCLOG(
+          "Android GPU layer setup for '%s': enabled=%d targetPackage=%d layerPackage=%d "
+          "vulkanLayer=%d glesLayer=%d verified=%d",
+          packageName.c_str(), gpuLayersEnabled ? 1 : 0, targetPackageConfigured ? 1 : 0,
+          layerPackageConfigured ? 1 : 0, vulkanLayerConfigured ? 1 : 0,
+          glesLayerConfigured ? 1 : 0, layerSettingsVerified ? 1 : 0);
+
+      if(!layerSettingsVerified)
       {
         info =
             "Do you have a strange device that requires extra setup?\n"
@@ -1633,18 +1647,24 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
       RDCLOG("Setting up to launch the application as a debugger to inject.");
 
       // start the activity in this package with debugging enabled and force-stop after starting
-      Android::adbExecCommand(
+      Process::ProcessResult launchResult = Android::adbExecCommand(
           m_deviceID, StringFormat::Fmt("shell am start -S -D -n %s/%s %s", packageName.c_str(),
                                         activityName.c_str(), intentArgs.c_str()));
+      RDCLOG("Android debugger launch output for '%s/%s': stdout='%s' stderr='%s'",
+             packageName.c_str(), activityName.c_str(),
+             launchResult.strStdout.trimmed().c_str(), launchResult.strStderror.trimmed().c_str());
     }
     else
     {
       RDCLOG("Launching APK with no debugger or direct injection.");
 
       // start the activity in this package with debugging enabled and force-stop after starting
-      Android::adbExecCommand(
+      Process::ProcessResult launchResult = Android::adbExecCommand(
           m_deviceID, StringFormat::Fmt("shell am start -S -n %s/%s %s", packageName.c_str(),
                                         activityName.c_str(), intentArgs.c_str()));
+      RDCLOG("Android native-layer launch output for '%s/%s': stdout='%s' stderr='%s'",
+             packageName.c_str(), activityName.c_str(),
+             launchResult.strStdout.trimmed().c_str(), launchResult.strStderror.trimmed().c_str());
 
       // don't connect JDWP
       jdwpPort = 0;
@@ -1737,6 +1757,16 @@ ExecuteResult AndroidRemoteServer::ExecuteAndInject(const rdcstr &packageAndActi
 
       Threading::Sleep(1000);
       elapsed += 1000;
+    }
+
+    if(result != ResultCode::Succeeded)
+    {
+      const int currentPID = Android::GetCurrentPID(m_deviceID, processName);
+      RDCERR(
+          "Android capture launch did not connect to target control: package='%s' activity='%s' "
+          "initialPID=%d currentPID=%d targetControlPort=%u waitedMs=%u timeoutMs=%u result='%s'",
+          packageName.c_str(), activityName.c_str(), pid, currentPID, ident, elapsed, timeout,
+          result.message.c_str());
     }
 
     // we leave the setprop in case the application later initialises a vulkan device. It's

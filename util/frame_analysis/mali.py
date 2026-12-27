@@ -1,12 +1,58 @@
 """Run Arm Mali Offline Compiler on shaders exported from an RDC."""
 import json
+import os
 import re
+import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 SPIRV_MAGIC = b'\x03\x02#\x07'
 CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
+def _ascii_path(path):
+    if not re.search(r'[^\x00-\x7f]', str(path)):
+        return path
+    # 8.3 aliases are not always enabled on portable volumes.
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    if 0 < length < len(buf) and not re.search(r'[^\x00-\x7f]', buf.value):
+        return Path(buf.value)
+    return None
+
+
+@contextmanager
+def _compiler_path(executable):
+    # Some Windows MOC versions silently enumerate zero GPUs when the path
+    # to their graphics backends contains non-ASCII characters.
+    short = _ascii_path(executable) if os.name == 'nt' else executable
+    if short:
+        yield short
+        return
+    graphics = executable.parent/'graphics'
+    if graphics.resolve() != graphics or not graphics.is_dir():
+        yield executable
+        return
+    drivers = [p for p in graphics.glob('Mali-*.dll') if p.is_file() and p.resolve() == p]
+    if not drivers:
+        yield executable
+        return
+    with tempfile.TemporaryDirectory(prefix='bread-moc-') as temp:
+        root = _ascii_path(Path(temp))
+        if not root:
+            yield executable
+            return
+        # Only stage this installation's executable and graphics backends.
+        # Keep them separate from shader inputs and remove them on exit.
+        (root/'graphics').mkdir()
+        for driver in drivers:
+            shutil.copyfile(str(driver), str(root/'graphics'/driver.name))
+        staged = root/'malioc.exe'
+        shutil.copyfile(str(executable), str(staged))
+        yield staged
 
 
 def _cycle_vectors(performance):
@@ -101,9 +147,11 @@ def analyze(executable, source, api, core, entry, output_dir, timeout=120):
         command = args + [input_path.name]
         display_command = ['malioc.exe'] + command[1:-1] + ['<exported shader>']
         try:
-            proc = subprocess.run(command, cwd=temp, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=timeout,
-                                  creationflags=CREATE_NO_WINDOW)
+            with _compiler_path(executable) as compiler:
+                command[0] = str(compiler)
+                proc = subprocess.run(command, cwd=temp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=timeout,
+                                      creationflags=CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired as err:
             return {'status': 'timeout', 'command': display_command,
                     'reason': 'Mali Offline Compiler exceeded {} seconds'.format(timeout),
@@ -137,10 +185,15 @@ def list_cores(executable, timeout=10):
     executable = Path(executable).expanduser().resolve()
     if not executable.is_file():
         raise FileNotFoundError(str(executable))
+    with _compiler_path(executable) as compiler:
+        return _list_cores(compiler, timeout)
+
+
+def _list_cores(executable, timeout):
     output = ''
     for args in ([str(executable), '--list', '--format', 'json'],
                  [str(executable), '--list']):
-        proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=timeout, creationflags=CREATE_NO_WINDOW)
         output = proc.stdout.decode('utf-8-sig', 'replace')
         if proc.returncode == 0:

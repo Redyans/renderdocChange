@@ -23,14 +23,21 @@
  ******************************************************************************/
 
 #include "EventBrowser.h"
+#include "ShaderDisplayName.h"
+#define BREAD_DRAW_TESTS
+#include "FrameMetrics.h"
+#undef BREAD_DRAW_TESTS
 #include <QAbstractItemModel>
 #include <QAbstractSpinBox>
+#include <algorithm>
 #include <QComboBox>
 #include <QCompleter>
 #include <QDialogButtonBox>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidgetItem>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
@@ -45,6 +52,10 @@
 #include <QStylePainter>
 #include <QTextEdit>
 #include <QTimer>
+#include <QVBoxLayout>
+#include <QTreeWidget>
+#include <QDesktopWidget>
+#include <QApplication>
 #include <memory>
 #include "Code/QRDUtils.h"
 #include "Code/CaptureContext.h"
@@ -253,6 +264,9 @@ enum
   COL_ANNOTATION,
   COL_GPU_MS,
   COL_GPU_PERCENT,
+  COL_VERTICES,
+  COL_TRIANGLES,
+  COL_DRAWS,
   COL_COUNT,
 };
 
@@ -278,6 +292,22 @@ static uint32_t GetEffectiveEID(QModelIndex idx)
 static QString GpuNumber(double value)
 {
   return QString::number(value, 'f', value < 0.001 ? 6 : value < 0.1 ? 4 : 3);
+}
+
+static bool IsGeometryColumn(int column)
+{
+  return column >= COL_VERTICES && column <= COL_DRAWS;
+}
+
+static bool IsTimingColumn(int column)
+{
+  return column == COL_DURATION || column == COL_GPU_MS || column == COL_GPU_PERCENT;
+}
+
+static Qt::SortOrder NextTimingOrder(int section, int currentColumn, Qt::SortOrder currentOrder)
+{
+  return section == currentColumn && currentOrder == Qt::DescendingOrder ? Qt::AscendingOrder
+                                                                      : Qt::DescendingOrder;
 }
 
 struct EventItemModel : public QAbstractItemModel
@@ -322,7 +352,7 @@ public:
     m_CaptureAvailable = false;
 
     m_Nodes.clear();
-    m_RowInParentCache.clear();
+    m_RowInParent.clear();
     m_MessageCounts.clear();
     m_EIDNameCache.clear();
     m_Actions.clear();
@@ -431,7 +461,30 @@ public:
     return total > 0.0 && secs > 0.0 ? 100.0 * secs / total : -1.0;
   }
 
-  void SetTimes(const rdcarray<CounterResult> &times, uint32_t width)
+  double DurationSeconds(uint32_t eid) const
+  {
+    if(eid < m_Times.size() && m_Times[eid] >= 0.0)
+      return m_Times[eid];
+    return -1.0;
+  }
+
+  double DurationPercent(uint32_t eid) const
+  {
+    const double total = DurationSeconds(0);
+    const double secs = DurationSeconds(eid);
+    return total > 0.0 && secs >= 0.0 ? 100.0 * secs / total : -1.0;
+  }
+
+  void ClearTimes()
+  {
+    m_Times.clear();
+    m_GroupSeconds.clear();
+    m_Hotspots.clear();
+    m_TimedActions = m_TotalActions = 0;
+    m_View->viewport()->update();
+  }
+
+  void SetTimes(const rdcarray<CounterResult> &times)
   {
     m_Times.fill(m_Actions.size() + 1, -1.0);
     m_GroupSeconds.clear();
@@ -441,10 +494,7 @@ public:
     {
       if(r.counter != GPUCounter::EventGPUDuration || r.eventId >= m_Actions.size())
         continue;
-      const double seconds = width == 4 ? double(r.value.f) : r.value.d;
-      // Match BreadFrames' validity rules for zero, invalid and wrapped timestamps.
-      if(qIsFinite(seconds) && seconds > 0.0 && seconds < 60.0)
-        m_Times[r.eventId] = seconds;
+      m_Times[r.eventId] = r.value.d;
     }
     AccumulateTimes(0, m_Ctx.CurRootActions());
 
@@ -492,7 +542,7 @@ public:
 
   void UpdateDurationColumn()
   {
-    m_TimeUnit = m_Ctx.Config().EventBrowser_TimeUnit;
+    m_TimeUnit = TimeUnit::Milliseconds;
     emit headerDataChanged(Qt::Horizontal, COL_DURATION, COL_DURATION);
 
     m_View->viewport()->update();
@@ -619,82 +669,10 @@ public:
     if(eid >= m_Actions.size())
       return QModelIndex();
 
-    const ActionDescription *action = m_Actions[eid];
-    if(action)
-    {
-      // this function is not called regularly (anywhere to do with painting) but only occasionally
-      // to find an index by EID, so we do an 'expensive' search for the row in the parent. The
-      // cache is LRU and holds a few entries in case the user is jumping back and forth between a
-      // few.
-      for(size_t i = 0; i < m_RowInParentCache.size(); i++)
-      {
-        if(m_RowInParentCache[i].first == eid)
-          return createIndex(m_RowInParentCache[i].second, 0, eid);
-      }
-
-      const int MaxCacheSize = 10;
-
-      // oldest entry is on the back, pop it
-      if(m_RowInParentCache.size() == MaxCacheSize)
-        m_RowInParentCache.pop_back();
-
-      // account for the Capture Start row we'll add at the top level
-      int rowInParent = action->parent ? 0 : 1;
-
-      const rdcarray<ActionDescription> &actions =
-          action->parent ? action->parent->children : m_Ctx.CurRootActions();
-
-      for(const ActionDescription &a : actions)
-      {
-        // the first action with an EID greater than the one we're searching for should contain it.
-        if(a.eventId >= eid)
-        {
-          // except if the action is a fake marker. In this case its own event ID is invalid, so we
-          // check the range of its children (knowing it only has one layer of children)
-          if(a.IsFakeMarker())
-          {
-            if(a.eventId == eid)
-              break;
-
-            if(a.children[0].eventId < eid)
-            {
-              rowInParent++;
-              continue;
-            }
-          }
-
-          // keep counting until we get to the row within this action
-          for(size_t i = 0; i < a.events.size(); i++)
-          {
-            if(a.events[i].eventId < eid)
-            {
-              rowInParent++;
-              continue;
-            }
-
-            if(a.events[i].eventId != eid)
-              qCritical() << "Couldn't find event" << eid << "within action" << action->eventId;
-
-            // stop, we should be at the event now
-            break;
-          }
-
-          break;
-        }
-
-        rowInParent += a.events.count();
-      }
-
-      // insert the new element on the front of the cache
-      m_RowInParentCache.insert(0, {eid, rowInParent});
-
-      return createIndex(rowInParent, 0, eid);
-    }
-    else
-    {
-      qCritical() << "Couldn't find action for event" << eid;
-    }
-
+    // Counter visibility can request every EID in a frame. Avoid scanning all preceding
+    // siblings per row. The row is already known when we build the event index.
+    if(m_Actions[eid])
+      return createIndex(m_RowInParent[eid], 0, eid);
     return QModelIndex();
   }
 
@@ -825,6 +803,21 @@ public:
   int columnCount(const QModelIndex &parent = QModelIndex()) const override { return COL_COUNT; }
   QVariant headerData(int section, Qt::Orientation orientation, int role) const override
   {
+    if(orientation == Qt::Horizontal && role == Qt::ToolTipRole)
+    {
+      switch(section)
+      {
+        case COL_DURATION: return tr("Click to sort action duration.");
+        case COL_VERTICES: return tr("Submitted vertex or index count including instances.");
+        case COL_TRIANGLES: return tr("Estimated input triangles before clipping. Unknown topology is shown as a dash.");
+        case COL_DRAWS: return tr("Draw events, excluding compute and ray dispatches.");
+        case COL_GPU_MS: return tr("Click to sort replay-device GPU time in milliseconds.");
+        case COL_GPU_PERCENT:
+          return tr("Click to sort replay-device GPU share of timed draws and dispatches.");
+        default: break;
+      }
+    }
+
     if(orientation == Qt::Horizontal && role == Qt::DisplayRole)
     {
       switch(section)
@@ -835,6 +828,9 @@ public:
         case COL_DURATION: return tr("Duration (%1)").arg(UnitSuffix(m_TimeUnit));
         case COL_GPU_MS: return tr("GPU (ms)");
         case COL_GPU_PERCENT: return tr("GPU (%)");
+        case COL_VERTICES: return tr("Vertices");
+        case COL_TRIANGLES: return tr("Triangles");
+        case COL_DRAWS: return tr("Draw calls");
         case COL_ANNOTATION:
           return m_AnnotationPath.empty() ? tr("Annotation")
                                           : tr("Annotation (%1)").arg(m_AnnotationPath);
@@ -861,6 +857,25 @@ public:
       return QVariant();
     }
 
+    if(IsGeometryColumn(index.column()) && role < Qt::UserRole)
+    {
+      if(role == Qt::TextAlignmentRole)
+        return int(Qt::AlignRight | Qt::AlignVCenter);
+      if(role != Qt::DisplayRole || index.internalId() == TagCaptureStart)
+        return QVariant();
+      const uint32_t eid = index.internalId() == TagRoot ? 0 : uint32_t(index.internalId());
+      const BreadDraw::Stats stats = FrameMetrics::Get(m_Ctx).StatsForEID(eid);
+      if(!stats.draws && eid)
+        return QVariant();
+      if(index.column() == COL_DRAWS)
+        return qulonglong(stats.draws);
+      if(index.column() == COL_VERTICES && stats.verticesKnown)
+        return qulonglong(stats.vertices);
+      if(index.column() == COL_TRIANGLES && stats.trianglesKnown)
+        return qulonglong(stats.triangles);
+      return lit("—");
+    }
+
     if((index.column() == COL_GPU_MS || index.column() == COL_GPU_PERCENT) &&
        role < Qt::UserRole)
     {
@@ -880,7 +895,7 @@ public:
       }
       const double percent = WorkPercent(eid);
       if(role == Qt::DisplayRole)
-        return GpuNumber(index.column() == COL_GPU_MS ? seconds * 1000.0 : percent);
+        return index.column() == COL_GPU_MS ? FrameMetrics::Milliseconds(seconds) : GpuNumber(percent);
       if(role == Qt::ToolTipRole)
         return tr("%1 ms · %2% of timed draws and dispatches. Coverage: %3/%4.")
             .arg(QString::number(seconds * 1000.0, 'g', 9))
@@ -1162,7 +1177,7 @@ private:
   bool m_UseCustomActionNames = true;
 
   // a cache of EID -> row in parent for looking up indices for arbitrary EIDs.
-  rdcarray<rdcpair<uint32_t, int>> m_RowInParentCache;
+  rdcarray<int> m_RowInParent;
 
   // needs to be mutable because we update this inside data()
   mutable QMap<uint32_t, QVariant> m_EIDNameCache;
@@ -1200,14 +1215,7 @@ private:
     if(secs < 0.0)
       return QVariant();
 
-    if(m_TimeUnit == TimeUnit::Milliseconds)
-      secs *= 1000.0;
-    else if(m_TimeUnit == TimeUnit::Microseconds)
-      secs *= 1000000.0;
-    else if(m_TimeUnit == TimeUnit::Nanoseconds)
-      secs *= 1000000000.0;
-
-    return Formatter::Format(secs);
+    return FrameMetrics::Milliseconds(secs);
   }
 
   static bool IsGpuWork(const ActionDescription &a)
@@ -1288,11 +1296,11 @@ private:
         m_Actions.resize_for_index(e.eventId);
         m_Chunks.resize_for_index(e.eventId);
         m_Actions[e.eventId] = &a;
+        m_RowInParent.resize_for_index(e.eventId);
+        m_RowInParent[e.eventId] = row++;
         if(e.chunkIndex != APIEvent::NoChunk && e.chunkIndex < sdfile.chunks.size())
           m_Chunks[e.eventId] = sdfile.chunks[e.chunkIndex];
       }
-
-      row += a.events.count();
 
       if(a.children.empty())
         continue;
@@ -1672,6 +1680,55 @@ public:
   EventFilterModel() : m_Model(NULL), m_Ctx(NULL) { InitialiseBuiltinFilters(); }
 #endif
 
+  bool lessThan(const QModelIndex &left, const QModelIndex &right) const override
+  {
+    const int column = left.column();
+    if(IsGeometryColumn(column))
+    {
+      bool validLeft = false, validRight = false;
+      if((left.internalId() == 0) != (right.internalId() == 0))
+        return (left.internalId() == 0) == (sortOrder() == Qt::AscendingOrder);
+      const auto a = left.data().toULongLong(&validLeft);
+      const auto b = right.data().toULongLong(&validRight);
+      if(validLeft != validRight)
+        return validLeft == (sortOrder() == Qt::AscendingOrder);
+      return a != b ? a < b : left.internalId() < right.internalId();
+    }
+    if(IsTimingColumn(column) && m_Model)
+    {
+      // Qt reverses the operands for descending sorts. Keep the capture start pinned
+      // and untimed rows below measured events in either direction.
+      const bool ascending = sortOrder() == Qt::AscendingOrder;
+      const bool leftStart = left.internalId() == EventItemModel::TagCaptureStart;
+      const bool rightStart = right.internalId() == EventItemModel::TagCaptureStart;
+      if(leftStart != rightStart)
+        return leftStart == ascending;
+      const uint32_t leftEID = left.data(ROLE_SELECTED_EID).toUInt();
+      const uint32_t rightEID = right.data(ROLE_SELECTED_EID).toUInt();
+      const double leftValue =
+          column == COL_DURATION
+              ? m_Model->GetSecondsDurationForEID(leftEID)
+              : (column == COL_GPU_MS ? m_Model->WorkSeconds(leftEID) * 1000.0
+                                      : m_Model->WorkPercent(leftEID));
+      const double rightValue =
+          column == COL_DURATION
+              ? m_Model->GetSecondsDurationForEID(rightEID)
+              : (column == COL_GPU_MS ? m_Model->WorkSeconds(rightEID) * 1000.0
+                                      : m_Model->WorkPercent(rightEID));
+      const bool leftValid = qIsFinite(leftValue) && leftValue >= 0.0;
+      const bool rightValid = qIsFinite(rightValue) && rightValue >= 0.0;
+      if(leftValid != rightValid)
+        return leftValid == ascending;
+      if(!leftValid)
+        return leftEID < rightEID;
+      if(leftValue != rightValue)
+        return leftValue < rightValue;
+      return leftEID < rightEID;
+    }
+
+    return QSortFilterProxyModel::lessThan(left, right);
+  }
+
   void InitialiseBuiltinFilters()
   {
     setSourceModel(m_Model);
@@ -1728,6 +1785,30 @@ public:
     m_VisibleCache.clear();
     m_Filters = filters;
     invalidateFilter();
+  }
+
+  // The following ResetModel resets proxy mappings. Invalidating now would walk
+  // the previous capture's action pointers after CaptureContext released them.
+  void ClearShaderFilterOnReset()
+  {
+    m_ShaderFilterEnabled = false;
+    m_ShaderEventIDs.clear();
+    m_VisibleCache.clear();
+  }
+
+  void SetShaderEventFilter(const QSet<uint32_t> &eventIDs, bool enabled)
+  {
+    if(m_ShaderFilterEnabled == enabled && m_ShaderEventIDs == eventIDs)
+      return;
+    m_ShaderEventIDs = eventIDs;
+    m_ShaderFilterEnabled = enabled;
+    m_VisibleCache.clear();
+    invalidateFilter();
+  }
+
+  static bool MatchesShaderEventFilter(uint32_t eid, const QSet<uint32_t> &eventIDs, bool enabled)
+  {
+    return !enabled || eventIDs.contains(eid);
   }
 
   QString GetDescription(QString filter)
@@ -1851,7 +1932,10 @@ protected:
       off = name.indexOf(QLatin1Char('<'), off + 1);
     }
 
-    m_VisibleCache[eid] = EvaluateFilterSet(*m_Ctx, m_Filters, false, eid, chunk, action, name);
+    bool visible = EvaluateFilterSet(*m_Ctx, m_Filters, false, eid, chunk, action, name);
+    if(visible && !MatchesShaderEventFilter(eid, m_ShaderEventIDs, m_ShaderFilterEnabled))
+      visible = false;
+    m_VisibleCache[eid] = visible ? 1 : -1;
     return m_VisibleCache[eid] > 0;
   }
 
@@ -1864,7 +1948,8 @@ private:
   mutable rdcarray<int8_t> m_VisibleCache;
 
   EventItemModel *m_Model = NULL;
-
+  QSet<uint32_t> m_ShaderEventIDs;
+  bool m_ShaderFilterEnabled = false;
   // Keep marker/region ancestors for hierarchy, but don't retain branches with no visible leaf
   // actions. This makes the stock Draw / Dispatch Only profile behave like a compact frame
   // debugger rather than a list of empty API bookkeeping regions.
@@ -3972,6 +4057,7 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
     : QFrame(parent), ui(new Ui::EventBrowser), m_Ctx(ctx)
 {
   ui->setupUi(this);
+  BuildShaderFilterMenu();
 
   m_ParseError = new ParseErrorTipLabel(ui->filterExpression);
   m_ParseTrace = new ParseTrace;
@@ -4005,8 +4091,28 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
   ui->events->header()->setMinimumSectionSize(40);
 
   ui->events->header()->setSectionsMovable(true);
+  ui->events->header()->setSectionsClickable(true);
 
   ui->events->header()->setCascadingSectionResizes(false);
+
+  // Timing columns are sortable without reordering the event hierarchy through the other columns.
+  // Clicking the active timing column toggles ascending and descending order. Rows without a
+  // timing are grouped separately from rows with a valid timing.
+  ui->events->header()->setSortIndicatorShown(true);
+  ui->events->header()->setSortIndicator(-1, Qt::AscendingOrder);
+  QObject::connect(ui->events->header(), &QHeaderView::sectionClicked, this,
+                   [this](int section) {
+                     // Qt can change its indicator before emitting sectionClicked.
+                     // The proxy still has the actual previous sort.
+                     if(IsTimingColumn(section) || IsGeometryColumn(section))
+                       m_FilterModel->sort(section, NextTimingOrder(section, m_FilterModel->sortColumn(),
+                                                                    m_FilterModel->sortOrder()));
+                     else if(section == COL_EID)
+                       m_FilterModel->sort(-1, Qt::AscendingOrder);
+
+                     ui->events->header()->setSortIndicator(m_FilterModel->sortColumn(),
+                                                           m_FilterModel->sortOrder());
+                   });
 
   ui->events->setItemVerticalMargin(0);
   ui->events->setIgnoreIconSize(true);
@@ -4023,6 +4129,13 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
   ui->events->header()->resizeSection(COL_GPU_PERCENT, 82);
   ui->events->header()->hideSection(COL_GPU_MS);
   ui->events->header()->hideSection(COL_GPU_PERCENT);
+
+  for(int col : {COL_VERTICES, COL_TRIANGLES, COL_DRAWS})
+  {
+    ui->events->header()->setSectionResizeMode(col, QHeaderView::Interactive);
+    ui->events->header()->resizeSection(col, 94);
+    ui->events->header()->hideSection(col);
+  }
 
   QMenu *timingMenu = new QMenu(ui->timeActions);
   ui->timeActions->setMenu(timingMenu);
@@ -4212,6 +4325,8 @@ EventBrowser::EventBrowser(ICaptureContext &ctx, QWidget *parent)
 
 EventBrowser::~EventBrowser()
 {
+  if(m_ShaderFilterCancel)
+    m_ShaderFilterCancel->store(true);
   delete m_ParseError;
   delete m_ParseTrace;
 
@@ -4272,8 +4387,25 @@ void EventBrowser::SetHighlightedAnnotation(const rdcstr &annotationPath)
 void EventBrowser::OnCaptureLoaded()
 {
   ++m_TimingGeneration;
-  m_TimingPending = false;
+  m_TimingRevision = 0;
   ++m_ShaderNavigationGeneration;
+  if(m_ShaderFilterCancel)
+    m_ShaderFilterCancel->store(true);
+  ++m_ShaderFilterGeneration;
+  m_ShaderFilterCancel.reset();
+  m_ShaderFilterScanPending = false;
+  m_ShaderFilterScanComplete = false;
+  m_ShaderFilterPopup->hide();
+  {
+    const QSignalBlocker search(m_ShaderFilterSearch), category(m_ShaderFilterCategory);
+    m_ShaderFilterSearch->clear();
+    m_ShaderFilterCategory->setCurrentIndex(0);
+  }
+  m_ShaderFilterBindings.clear();
+  m_SelectedShaderBindings.clear();
+  m_FilterModel->ClearShaderFilterOnReset();
+  m_ShaderFilterButton->setEnabled(true);
+  RefreshShaderFilterMenu();
   ui->events->setIgnoreBackgroundColors(!m_Ctx.Config().EventBrowser_ColorEventRow);
 
   m_FilterModel->ResetCache();
@@ -4307,6 +4439,7 @@ void EventBrowser::OnCaptureLoaded()
   ui->stepPrev->setEnabled(true);
   ui->stepNext->setEnabled(true);
   ui->timeActions->setToolTip(tr("Collect GPU timings (Ctrl+T)"));
+  MetricsChanged();
   if(persistentStorage.AutoGpuTiming)
     RequestGpuTimes();
 }
@@ -4314,12 +4447,29 @@ void EventBrowser::OnCaptureLoaded()
 void EventBrowser::OnCaptureClosed()
 {
   ++m_TimingGeneration;
-  m_TimingPending = false;
+  m_TimingRevision = 0;
   m_TimingDevice.clear();
   m_NavigationPending = false;
   m_NavigationEventID = 0;
   m_NavigationSelectedEventID = 0;
   ++m_ShaderNavigationGeneration;
+  if(m_ShaderFilterCancel)
+    m_ShaderFilterCancel->store(true);
+  ++m_ShaderFilterGeneration;
+  m_ShaderFilterCancel.reset();
+  m_ShaderFilterScanPending = false;
+  m_ShaderFilterScanComplete = false;
+  m_ShaderFilterPopup->hide();
+  {
+    const QSignalBlocker search(m_ShaderFilterSearch), category(m_ShaderFilterCategory);
+    m_ShaderFilterSearch->clear();
+    m_ShaderFilterCategory->setCurrentIndex(0);
+  }
+  m_ShaderFilterBindings.clear();
+  m_SelectedShaderBindings.clear();
+  m_FilterModel->ClearShaderFilterOnReset();
+  m_ShaderFilterButton->setEnabled(false);
+  RefreshShaderFilterMenu();
   m_ArrowScrubKeys.clear();
 
   clearBookmarks();
@@ -4445,12 +4595,26 @@ double EventBrowser::EventPercent(uint32_t eid) const
   return m_Model->WorkPercent(eid);
 }
 
+double EventBrowser::EventDurationMilliseconds(uint32_t eid) const
+{
+  const double seconds = m_Model->DurationSeconds(eid);
+  return seconds >= 0.0 ? seconds * 1000.0 : -1.0;
+}
+
+double EventBrowser::EventDurationPercent(uint32_t eid) const
+{
+  return m_Model->DurationPercent(eid);
+}
+
 void EventBrowser::UpdateTimingLayout()
 {
   // Keep both numeric columns visible when the dock is narrow. Let the name use the rest.
   QHeaderView *header = ui->events->header();
   const bool timing = !header->isSectionHidden(COL_GPU_MS) ||
-                      !header->isSectionHidden(COL_GPU_PERCENT);
+                      !header->isSectionHidden(COL_GPU_PERCENT) ||
+                      !header->isSectionHidden(COL_VERTICES) ||
+                      !header->isSectionHidden(COL_TRIANGLES) ||
+                      !header->isSectionHidden(COL_DRAWS);
   header->setStretchLastSection(!timing);
   header->setSectionResizeMode(COL_NAME, timing ? QHeaderView::Stretch : QHeaderView::Interactive);
 }
@@ -4459,6 +4623,20 @@ void EventBrowser::PopulateTimingMenu()
 {
   QMenu *menu = ui->timeActions->menu();
   menu->clear();
+  menu->addAction(tr("Recollect GPU timings"), this, [this]() { RequestGpuTimes(true); });
+  QAction *geometry = menu->addAction(tr("Show draw statistics"));
+  geometry->setCheckable(true);
+  geometry->setChecked(!ui->events->header()->isSectionHidden(COL_DRAWS));
+  connect(geometry, &QAction::toggled, this, [this](bool show) {
+    for(int col : {COL_VERTICES, COL_TRIANGLES, COL_DRAWS})
+      ui->events->header()->setSectionHidden(col, !show);
+    if(!show && IsGeometryColumn(m_FilterModel->sortColumn()))
+    {
+      m_FilterModel->sort(-1, Qt::AscendingOrder);
+      ui->events->header()->setSortIndicator(-1, Qt::AscendingOrder);
+    }
+    UpdateTimingLayout();
+  });
   QAction *automatic = menu->addAction(tr("Collect GPU timings on capture load"));
   automatic->setCheckable(true);
   automatic->setChecked(persistentStorage.AutoGpuTiming);
@@ -4495,56 +4673,461 @@ void EventBrowser::PopulateTimingMenu()
   }
 }
 
+void EventBrowser::BuildShaderFilterMenu()
+{
+  m_ShaderFilterButton = new QToolButton(ui->filterStrip);
+  m_ShaderFilterButton->setObjectName(lit("shaderFilter"));    // i18n-ignore: widget identity
+  m_ShaderFilterButton->setText(tr("Shader filter"));
+  m_ShaderFilterButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  m_ShaderFilterButton->setEnabled(false);
+  ui->horizontalLayout_7->insertWidget(ui->horizontalLayout_7->indexOf(ui->filterSettings),
+                                       m_ShaderFilterButton);
+  ui->horizontalLayout_7->setStretchFactor(ui->filterExpression, 1);
+
+  // The Qt 5.9 QMenu widget action computed its height before the results arrived.
+  // A real popup layout reserves the footer and lets only the list scroll.
+  QFrame *panel = new QFrame(this, Qt::Popup);
+  m_ShaderFilterPopup = panel;
+  panel->setObjectName(lit("shaderFilterPopup"));    // i18n-ignore: widget identity
+  panel->setFrameShape(QFrame::StyledPanel);
+  QVBoxLayout *outer = new QVBoxLayout(panel);
+  outer->setContentsMargins(8, 8, 8, 8);
+  outer->setSpacing(6);
+
+  QHBoxLayout *controls = new QHBoxLayout();
+  m_ShaderFilterSearch = new QLineEdit(panel);
+  m_ShaderFilterSearch->setPlaceholderText(tr("Search Shader name or path"));
+  m_ShaderFilterSearch->setClearButtonEnabled(true);
+  controls->addWidget(m_ShaderFilterSearch, 1);
+  m_ShaderFilterCategory = new QComboBox(panel);
+  m_ShaderFilterCategory->addItem(tr("All categories"), 0);
+  m_ShaderFilterCategory->addItem(tr("Character"), 1);
+  m_ShaderFilterCategory->addItem(tr("Scene"), 2);
+  m_ShaderFilterCategory->addItem(tr("Effects"), 3);
+  m_ShaderFilterCategory->addItem(tr("Other"), 4);
+  m_ShaderFilterCategory->setToolTip(tr("Categories are inferred from Shader names and paths."));
+  controls->addWidget(m_ShaderFilterCategory);
+  outer->addLayout(controls);
+
+  m_ShaderFilterList = new QTreeWidget(panel);
+  m_ShaderFilterList->setHeaderHidden(true);
+  m_ShaderFilterList->setRootIsDecorated(false);
+  m_ShaderFilterList->setUniformRowHeights(true);
+  m_ShaderFilterList->setTextElideMode(Qt::ElideMiddle);
+  m_ShaderFilterList->setSelectionMode(QAbstractItemView::SingleSelection);
+  outer->addWidget(m_ShaderFilterList, 1);
+
+  m_ShaderFilterTotals = new QLabel(panel);
+  m_ShaderFilterTotals->setTextFormat(Qt::PlainText);
+  m_ShaderFilterTotals->setWordWrap(true);
+  m_ShaderFilterTotals->setMinimumHeight(m_ShaderFilterTotals->fontMetrics().lineSpacing() * 2);
+  m_ShaderFilterTotals->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  outer->addWidget(m_ShaderFilterTotals);
+
+  QHBoxLayout *buttons = new QHBoxLayout();
+  QPushButton *selectVisible = new QPushButton(tr("Select visible"), panel);
+  QPushButton *clearSelection = new QPushButton(tr("Clear selection"), panel);
+  QPushButton *rescan = new QPushButton(tr("Refresh"), panel);
+  buttons->addWidget(selectVisible);
+  buttons->addWidget(clearSelection);
+  buttons->addStretch();
+  m_ShaderFilterSort = new QComboBox(panel);
+  m_ShaderFilterSort->addItem(tr("Name A–Z"), 0);
+  m_ShaderFilterSort->addItem(tr("Name Z–A"), 1);
+  m_ShaderFilterSort->addItem(tr("GPU time ↓"), 2);
+  m_ShaderFilterSort->addItem(tr("GPU time ↑"), 3);
+  m_ShaderFilterSort->addItem(tr("Events ↓"), 4);
+  m_ShaderFilterSort->addItem(tr("Events ↑"), 5);
+  buttons->addWidget(m_ShaderFilterSort);
+  buttons->addWidget(rescan);
+  outer->addLayout(buttons);
+
+  QShortcut *dismiss = new QShortcut(QKeySequence(Qt::Key_Escape), panel);
+  dismiss->setContext(Qt::WidgetWithChildrenShortcut);
+  connect(dismiss, &QShortcut::activated, panel, &QWidget::hide);
+  connect(m_ShaderFilterButton, &QToolButton::clicked, this, [this, panel]() {
+    if(!m_Ctx.IsCaptureLoaded())
+      return;
+    if(!m_ShaderFilterScanComplete && !m_ShaderFilterScanPending)
+      ScanShaderBindings();
+    const QPoint anchor = m_ShaderFilterButton->mapToGlobal(QPoint(0, m_ShaderFilterButton->height()));
+    const QRect screen = QApplication::desktop()->availableGeometry(anchor);
+    const int line = panel->fontMetrics().lineSpacing();
+    panel->resize(qMin(screen.width(), qMax(380, line * 26)),
+                  qMin(screen.height(), qMax(320, line * 23)));
+    int y = anchor.y();
+    if(y + panel->height() > screen.bottom() + 1)
+      y -= m_ShaderFilterButton->height() + panel->height();
+    panel->move(qBound(screen.left(), anchor.x(), qMax(screen.left(), screen.right() + 1 - panel->width())),
+                qMax(screen.top(), y));
+    panel->show();
+    m_ShaderFilterSearch->setFocus();
+    m_ShaderFilterSearch->selectAll();
+  });
+  connect(m_ShaderFilterSearch, &QLineEdit::textChanged, this,
+          [this]() { RefreshShaderFilterMenu(); });
+  connect(m_ShaderFilterCategory, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this]() { RefreshShaderFilterMenu(); });
+  connect(m_ShaderFilterSort, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this]() { RefreshShaderFilterMenu(); });
+  connect(m_ShaderFilterList, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int col) {
+    if(!item || col != 0 || !m_Ctx.IsCaptureLoaded())
+      return;
+    const QString key = item->data(0, Qt::UserRole).toString();
+    if(key.isEmpty())
+      return;
+    if(item->checkState(0) == Qt::Checked)
+      m_SelectedShaderBindings.insert(key);
+    else
+      m_SelectedShaderBindings.remove(key);
+    ApplyShaderFilter();
+  });
+  connect(selectVisible, &QPushButton::clicked, this, [this]() {
+    const QSignalBlocker blocker(m_ShaderFilterList);
+    for(int i = 0; i < m_ShaderFilterList->topLevelItemCount(); ++i)
+    {
+      QTreeWidgetItem *item = m_ShaderFilterList->topLevelItem(i);
+      if(item && !item->isHidden() && (item->flags() & Qt::ItemIsUserCheckable))
+      {
+        m_SelectedShaderBindings.insert(item->data(0, Qt::UserRole).toString());
+        item->setCheckState(0, Qt::Checked);
+      }
+    }
+    ApplyShaderFilter();
+  });
+  connect(clearSelection, &QPushButton::clicked, this, [this]() {
+    m_SelectedShaderBindings.clear();
+    RefreshShaderFilterMenu();
+    ApplyShaderFilter();
+  });
+  connect(rescan, &QPushButton::clicked, this, &EventBrowser::ScanShaderBindings);
+  connect(this, &EventBrowser::gpuTimingsChanged, this, &EventBrowser::RefreshShaderFilterMenu);
+}
+
+int EventBrowser::ShaderNameCategory(const QString &name) const
+{
+  const QString value = name.toLower();
+  auto hasAny = [&value](const QStringList &terms) {
+    for(const QString &term : terms)
+      if(value.contains(term, Qt::CaseInsensitive))
+        return true;
+    return false;
+  };
+
+  if(hasAny({lit("effect"), lit("particle"), lit("vfx"), lit("postprocess"), lit("post_process"),    // i18n-ignore: Shader path keywords, independent of UI locale
+             lit("bloom"), lit("fog"), lit("特效"), lit("粒子"), lit("后处理"), lit("雾效")}))    // i18n-ignore: Shader path keywords, independent of UI locale
+    return 3;
+  if(hasAny({lit("character"), lit("chara"), lit("hero"), lit("skin"), lit("face"), lit("hair"),    // i18n-ignore: Shader path keywords, independent of UI locale
+             lit("body"), lit("角色"), lit("人物"), lit("头发"), lit("皮肤"), lit("面部")}))    // i18n-ignore: Shader path keywords, independent of UI locale
+    return 1;
+  if(hasAny({lit("scene"), lit("terrain"), lit("ground"), lit("environment"), lit("sky"), lit("tree"),    // i18n-ignore: Shader path keywords, independent of UI locale
+             lit("grass"), lit("building"), lit("场景"), lit("地形"), lit("环境"), lit("天空"),    // i18n-ignore: Shader path keywords, independent of UI locale
+             lit("树木"), lit("草地"), lit("建筑")}))    // i18n-ignore: Shader path keywords, independent of UI locale
+    return 2;
+  return 4;
+}
+
+void EventBrowser::ScanShaderBindings()
+{
+  if(!m_Ctx.IsCaptureLoaded() || m_ShaderFilterScanPending)
+    return;
+
+  // Copy only IDs/names on the UI thread. CaptureContext resource pointers cannot outlive a capture.
+  QVector<QPair<ResourceId, QString>> shaders;
+  for(const ResourceDescription &resource : m_Ctx.GetResources())
+  {
+    if(resource.type != ResourceType::Shader || resource.resourceId == ResourceId())
+      continue;
+    const QString name = ShaderFilterName(m_Ctx, resource);
+    if(!name.isEmpty())
+      shaders.push_back(qMakePair(resource.resourceId, name));
+  }
+
+  QSet<uint32_t> events;
+  std::function<void(const rdcarray<ActionDescription> &)> collect =
+      [&](const rdcarray<ActionDescription> &actions) {
+        for(const ActionDescription &action : actions)
+        {
+          if(!action.children.empty())
+            collect(action.children);
+          else if(action.flags & (ActionFlags::Drawcall | ActionFlags::MeshDispatch |
+                                  ActionFlags::Dispatch | ActionFlags::DispatchRay))
+            events.insert(action.eventId);
+        }
+      };
+  collect(m_Ctx.CurRootActions());
+
+  m_ShaderFilterScanPending = true;
+  const uint64_t generation = ++m_ShaderFilterGeneration;
+  m_ShaderFilterCancel = std::make_shared<std::atomic<bool>>(false);
+  const auto canceled = m_ShaderFilterCancel;
+  RefreshShaderFilterMenu();
+
+  QPointer<EventBrowser> owner(this);
+  // All four backends record Shader usages at load time. Do not replay the frame, change
+  // the current event or query shader reflection while other viewers are rendering.
+  m_Ctx.Replay().AsyncInvoke([owner, generation, canceled, shaders, events](IReplayController *replay) {
+    QMap<QString, ShaderFilterBinding> groups;
+    for(const auto &shader : shaders)
+    {
+      if(canceled->load())
+        return;
+      const rdcarray<EventUsage> uses = replay->GetUsage(shader.first);
+      ShaderFilterBinding *group = NULL;
+      for(const EventUsage &use : uses)
+      {
+        if(use.usage != ResourceUsage::Shader || !events.contains(use.eventId))
+          continue;
+        if(!group)
+        {
+          const QString shortName = ShortShaderName(shader.second);
+          group = &groups[shortName];
+          group->name = shortName;
+          if(!group->paths.contains(shader.second))
+            group->paths.push_back(shader.second);
+        }
+        group->events.insert(use.eventId);
+      }
+    }
+
+    const QVector<ShaderFilterBinding> result = groups.values().toVector();
+    GUIInvoke::call(qApp, [owner, generation, canceled, result]() {
+      if(!owner || canceled->load() || generation != owner->m_ShaderFilterGeneration ||
+         owner->m_ShaderFilterCancel != canceled || !owner->m_Ctx.IsCaptureLoaded())
+        return;
+      owner->m_ShaderFilterCancel.reset();
+      owner->m_ShaderFilterScanPending = false;
+      owner->m_ShaderFilterScanComplete = true;
+      owner->m_ShaderFilterBindings = result;
+      QSet<QString> available;
+      for(ShaderFilterBinding &binding : owner->m_ShaderFilterBindings)
+      {
+        binding.category = owner->ShaderNameCategory(binding.paths.join(QLatin1Char(' ')));
+        available.insert(binding.name);
+      }
+      const bool hadSelection = !owner->m_SelectedShaderBindings.isEmpty();
+      owner->m_SelectedShaderBindings.intersect(available);
+      owner->RefreshShaderFilterMenu();
+      if(hadSelection)
+        owner->ApplyShaderFilter();
+    });
+  });
+}
+
+void EventBrowser::RefreshShaderFilterMenu()
+{
+  const QSignalBlocker blocker(m_ShaderFilterList);
+  m_ShaderFilterList->clear();
+  if(m_ShaderFilterScanPending)
+  {
+    m_ShaderFilterTotals->setText(tr("Reading Shader names…"));
+    return;
+  }
+  if(!m_ShaderFilterScanComplete)
+  {
+    UpdateShaderFilterSummary();
+    return;
+  }
+
+  const int category = m_ShaderFilterCategory->currentData().toInt();
+  const int sortMode = m_ShaderFilterSort->currentData().toInt();
+  const QString search = m_ShaderFilterSearch->text().trimmed();
+  QVector<int> order;
+  for(int i = 0; i < m_ShaderFilterBindings.size(); ++i)
+  {
+    ShaderFilterBinding &binding = m_ShaderFilterBindings[i];
+    if(category && binding.category != category)
+      continue;
+    if(!search.isEmpty() && !binding.name.contains(search, Qt::CaseInsensitive) &&
+       !std::any_of(binding.paths.cbegin(), binding.paths.cend(), [&search](const QString &path) {
+         return path.contains(search, Qt::CaseInsensitive);
+       }))
+      continue;
+    if(sortMode == 2 || sortMode == 3)
+    {
+      double total = 0.0;
+      for(uint32_t eid : binding.events)
+      {
+        const double ms = EventMilliseconds(eid);
+        if(ms > 0.0)
+          total += ms;
+      }
+      binding.gpuMilliseconds = total;
+    }
+    order.push_back(i);
+  }
+
+  std::stable_sort(order.begin(), order.end(), [this, sortMode](int a, int b) {
+    const ShaderFilterBinding &left = m_ShaderFilterBindings[a];
+    const ShaderFilterBinding &right = m_ShaderFilterBindings[b];
+    if((sortMode == 2 || sortMode == 3) && left.gpuMilliseconds != right.gpuMilliseconds)
+    {
+      if(left.gpuMilliseconds <= 0.0 || right.gpuMilliseconds <= 0.0)
+        return left.gpuMilliseconds > 0.0;
+      return sortMode == 2 ? left.gpuMilliseconds > right.gpuMilliseconds
+                           : left.gpuMilliseconds < right.gpuMilliseconds;
+    }
+    if((sortMode == 4 || sortMode == 5) && left.events.size() != right.events.size())
+      return sortMode == 4 ? left.events.size() > right.events.size()
+                           : left.events.size() < right.events.size();
+    const int cmp = QString::localeAwareCompare(left.name, right.name);
+    return sortMode == 1 ? cmp > 0 : cmp < 0;
+  });
+
+  for(int index : order)
+  {
+    const ShaderFilterBinding &binding = m_ShaderFilterBindings[index];
+    QTreeWidgetItem *item = new QTreeWidgetItem(QStringList() << binding.name);
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+    item->setData(0, Qt::UserRole, binding.name);
+    item->setCheckState(0, m_SelectedShaderBindings.contains(binding.name) ? Qt::Checked : Qt::Unchecked);
+    item->setToolTip(0, Qt::convertFromPlainText(binding.paths.join(QLatin1Char('\n'))));
+    m_ShaderFilterList->addTopLevelItem(item);
+  }
+  UpdateShaderFilterSummary();
+}
+
+void EventBrowser::ApplyShaderFilter()
+{
+  if(!m_Ctx.IsCaptureLoaded())
+    return;
+  QSet<uint32_t> matchingEvents;
+  for(const ShaderFilterBinding &binding : m_ShaderFilterBindings)
+    if(m_SelectedShaderBindings.contains(binding.name))
+      matchingEvents.unite(binding.events);
+
+  // Qt may auto-select another row while invalidating a filter. As with the expression
+  // filter, detach the selection first so replay cannot re-enter a partially updated tree.
+  QScopedValueRollback<bool> updating(m_UpdatingReplaySelection, true);
+  const uint32_t eid = m_Ctx.CurSelectedEvent();
+  ui->events->clearSelection();
+  ui->events->setCurrentIndex(QModelIndex());
+  ExpansionKeyGen keygen = [](QModelIndex idx, uint) { return GetSelectedEID(idx); };
+  ui->events->updateExpansion(m_EventsExpansion, keygen);
+  m_FilterModel->SetShaderEventFilter(matchingEvents, !m_SelectedShaderBindings.isEmpty());
+  ui->events->applyExpansion(m_EventsExpansion, keygen);
+  ui->events->setCurrentIndex(m_FilterModel->mapFromSource(m_Model->GetIndexForEID(eid)));
+  UpdateShaderFilterSummary();
+  FrameMetrics::Get(m_Ctx).EventFilterChanged();
+}
+
+void EventBrowser::UpdateShaderFilterSummary()
+{
+  const int selectedCount = m_SelectedShaderBindings.size();
+  m_ShaderFilterButton->setText(selectedCount ? tr("Shader filter (%1)").arg(selectedCount)
+                                               : tr("Shader filter"));
+  QSet<uint32_t> matchingEvents;
+  for(const ShaderFilterBinding &binding : m_ShaderFilterBindings)
+    if(m_SelectedShaderBindings.contains(binding.name))
+      matchingEvents.unite(binding.events);
+
+  double totalMs = 0.0;
+  int timedEvents = 0;
+  BreadDraw::Stats stats;
+  for(uint32_t eid : matchingEvents)
+  {
+    stats.Add(FrameMetrics::Get(m_Ctx).Draws().value(eid));
+    const double ms = EventMilliseconds(eid);
+    if(ms >= 0.0)
+    {
+      totalMs += ms;
+      ++timedEvents;
+    }
+  }
+  const double frameWorkMs = EventMilliseconds(0);
+  QString summary;
+  if(!selectedCount)
+    summary = tr("All shaders");
+  else
+  {
+    summary = tr("%1 selected · %2 events").arg(selectedCount).arg(matchingEvents.size());
+    if(timedEvents)
+    {
+      summary += tr(" · %1 ms").arg(GpuNumber(totalMs));
+      if(timedEvents < matchingEvents.size())
+        summary += tr(" (partial)");
+      else if(frameWorkMs > 0.0)
+        summary += tr(" · %1%").arg(GpuNumber(100.0 * totalMs / frameWorkMs));
+    }
+    else
+      summary += m_Model->HasTimes() ? tr(" · GPU timing unavailable") : tr(" · Ctrl+T for GPU time");
+  }
+  if(selectedCount)
+    summary += tr("\nVertices %1 · Triangles %2 · Draw calls %3")
+                   .arg(stats.verticesKnown ? QString::number(stats.vertices) : lit("—"))
+                   .arg(stats.trianglesKnown ? QString::number(stats.triangles) : lit("—"))
+                   .arg(stats.draws);
+  const QString tip = summary + QLatin1Char('\n') +
+      tr("Events are de-duplicated across the selected Shaders. Each GPU time is the full Draw / Dispatch duration, not isolated Shader-stage time.");
+  m_ShaderFilterButton->setToolTip(tip);
+  m_ShaderFilterTotals->setToolTip(tip);
+  if(m_ShaderFilterScanComplete && m_ShaderFilterBindings.isEmpty())
+    summary = tr("No named Shaders found in this capture.");
+  else if(m_ShaderFilterScanComplete && !m_ShaderFilterList->topLevelItemCount())
+    summary = tr("No matching Shaders.") + QLatin1Char(' ') + summary;
+  m_ShaderFilterTotals->setText(summary);
+}
+
 void EventBrowser::on_timeActions_clicked()
 {
   ANALYTIC_SET(UIFeatures.DrawcallTimes, true);
   RequestGpuTimes();
 }
 
-void EventBrowser::RequestGpuTimes()
+void EventBrowser::RequestGpuTimes(bool force)
 {
-  if(m_TimingPending || !m_Ctx.IsCaptureLoaded())
+  if(!m_Ctx.IsCaptureLoaded())
     return;
-  m_TimingPending = true;
-  ui->timeActions->setEnabled(false);
-  ui->timeActions->setToolTip(tr("Collecting GPU timings…"));
   ui->events->header()->showSection(COL_GPU_MS);
   ui->events->header()->showSection(COL_GPU_PERCENT);
   UpdateTimingLayout();
-  const RemoteHost remote = m_Ctx.Replay().CurrentRemote();
-  m_TimingDevice = remote.IsConnected() ? tr("Remote replay · %1").arg(remote.Name())
-                                        : tr("Local replay");
+  FrameMetrics::Get(m_Ctx).Request({GPUCounter::EventGPUDuration}, force);
+}
 
-  const uint64_t generation = m_TimingGeneration;
-  QPointer<EventBrowser> owner(this);
-  m_Ctx.Replay().AsyncInvoke([owner, generation](IReplayController *r) {
-    const GPUCounter counter = GPUCounter::EventGPUDuration;
-    const auto results = std::make_shared<rdcarray<CounterResult>>();
-    uint32_t width = 0;
-    if(r->EnumerateCounters().contains(counter))
-    {
-      const CounterDescription desc = r->DescribeCounter(counter);
-      width = desc.resultByteWidth;
-      if(desc.resultType == CompType::Float && desc.unit == CounterUnit::Seconds &&
-         (width == 4 || width == 8))
-        *results = r->FetchCounters({counter});
-    }
+void EventBrowser::GeometryChanged()
+{
+  if(IsGeometryColumn(m_FilterModel->sortColumn()))
+    m_FilterModel->invalidate();
+  ui->events->viewport()->update();
+  if(!m_SelectedShaderBindings.isEmpty())
+    UpdateShaderFilterSummary();
+}
 
-    GUIInvoke::call(qApp, [owner, generation, results, width]() {
-      if(!owner || generation != owner->m_TimingGeneration || !owner->m_Ctx.IsCaptureLoaded())
-        return;
-      owner->m_TimingPending = false;
-      owner->m_Model->SetTimes(*results, width);
-      owner->ui->timeActions->setEnabled(true);
-      owner->ui->timeActions->setToolTip(owner->m_Model->TimedActions()
-                                              ? tr("Collect GPU timings (Ctrl+T)")
-                                              : tr("GPU timing unavailable"));
-      // i18n-ignore: stable event filter expression keyword.
-      if(owner->ui->filterExpression->toPlainText().contains(lit("duration"), Qt::CaseInsensitive))
-        owner->filter_apply();
-      emit owner->gpuTimingsChanged();
-    });
-  });
+void EventBrowser::MetricsChanged()
+{
+  if(!m_Ctx.IsCaptureLoaded())
+    return;
+  FrameMetrics &metrics = FrameMetrics::Get(m_Ctx);
+  ui->timeActions->setEnabled(!metrics.TimingPending());
+  if(metrics.TimingPending())
+    ui->timeActions->setToolTip(tr("Collecting GPU timings…"));
+  if(m_TimingRevision == metrics.TimingRevision())
+    return;
+  m_TimingRevision = metrics.TimingRevision();
+  if(metrics.HasTiming())
+  {
+    const RemoteHost remote = m_Ctx.Replay().CurrentRemote();
+    m_TimingDevice = remote.IsConnected() ? tr("Remote replay · %1").arg(remote.Name())
+                                          : tr("Local replay");
+    m_Model->SetTimes(metrics.Timings());
+    ui->events->header()->showSection(COL_GPU_MS);
+    ui->events->header()->showSection(COL_GPU_PERCENT);
+    UpdateTimingLayout();
+  }
+  else
+  {
+    m_TimingDevice.clear();
+    m_Model->ClearTimes();
+  }
+  if(IsTimingColumn(m_FilterModel->sortColumn()))
+    m_FilterModel->invalidate();
+  ui->timeActions->setToolTip(!metrics.HasTiming() || m_Model->TimedActions()
+                                  ? tr("Collect GPU timings (Ctrl+T)")
+                                  : tr("GPU timing unavailable"));
+  // i18n-ignore: stable event filter expression keyword.
+  if(ui->filterExpression->toPlainText().contains(lit("duration"), Qt::CaseInsensitive))
+    filter_apply();
+  emit gpuTimingsChanged();
 }
 
 void EventBrowser::events_currentChanged(const QModelIndex &current, const QModelIndex &previous)
@@ -5466,6 +6049,7 @@ void EventBrowser::filter_apply()
   ui->events->applyExpansion(m_EventsExpansion, keygen);
 
   ui->events->setCurrentIndex(m_FilterModel->mapFromSource(m_Model->GetIndexForEID(curSelEvent)));
+  FrameMetrics::Get(m_Ctx).EventFilterChanged();
 }
 
 void EventBrowser::AddFilterExplanations(RDTreeWidgetItem *root, QVector<FilterExpression> exprs,
@@ -5861,6 +6445,9 @@ void EventBrowser::on_exportActions_clicked()
                                                 .toString(), -10);
         }
 
+        for(int col : {COL_VERTICES, COL_TRIANGLES, COL_DRAWS})
+          if(!ui->events->header()->isSectionHidden(col))
+            line += QFormatStr(" | %1").arg(m_Model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString(), -10);
         stream << line << "\n";
 
         line = QFormatStr("--------%1-----------").arg(QString(), maxNameLength, QLatin1Char('-'));
@@ -5962,6 +6549,9 @@ void EventBrowser::ExportAction(QTextStream &writer, int maxNameLength, int inde
       line += QFormatStr(" | %1").arg(idx.sibling(idx.row(), col).data().toString(), -10);
   }
 
+  for(int col : {COL_VERTICES, COL_TRIANGLES, COL_DRAWS})
+    if(!ui->events->header()->isSectionHidden(col))
+      line += QFormatStr(" | %1").arg(idx.sibling(idx.row(), col).data().toString(), -10);
   writer << line << "\n";
 
   firstchild = true;
@@ -6034,7 +6624,7 @@ void EventBrowser::setPersistData(const QVariant &persistData)
       ui->events->header()->showSection(i);
   }
 
-  // Keep the original, configurable duration available as an optional column.
+  // The optional legacy duration includes clears and copies, also in milliseconds.
   if(legacyTiming)
   {
     ui->events->header()->hideSection(COL_DURATION);
@@ -6600,10 +7190,10 @@ void EventBrowser::updateFindResultsAvailable(bool forceNoResults)
 
 void EventBrowser::UpdateDurationColumn()
 {
-  if(m_TimeUnit == m_Ctx.Config().EventBrowser_TimeUnit)
+  if(m_TimeUnit == TimeUnit::Milliseconds)
     return;
 
-  m_TimeUnit = m_Ctx.Config().EventBrowser_TimeUnit;
+  m_TimeUnit = TimeUnit::Milliseconds;
 
   m_Model->UpdateDurationColumn();
 }
@@ -6690,7 +7280,7 @@ void EventBrowser::SetEmptyRegionsVisible(bool show)
 
 #if ENABLE_UNIT_TESTS
 
-#include "3rdparty/catch/catch.hpp"
+// Catch is included with the draw statistics tests above.
 
 namespace
 {
@@ -6761,6 +7351,46 @@ TEST_CASE("Event browser stock expressions parse and match real ActionFlags",
   trace = parser.ParseExpressionToFilters(
       lit("$action(flags & DefinitelyNotAnActionFlag)"), filters);
   CHECK(trace.hasErrors());
+}
+
+TEST_CASE("Shader filter displays Unity short names without losing version suffixes",
+          "[eventbrowser][filter]")
+{
+  CHECK((ShortShaderName(lit("SampleGame/Chara/Hero_Cloth_V2")) == lit("Hero_Cloth_V2")));    // i18n-ignore: test resource path
+  CHECK((ShortShaderName(lit("Hero_Cloth_V2")) == lit("Hero_Cloth_V2")));    // i18n-ignore: test resource path
+  CHECK((ShortShaderName(lit("UI\\Default")) == lit("Default")));    // i18n-ignore: test resource path
+  CHECK((ShortShaderName(lit("SampleGame/Chara/Hero_Hair_V2")) == lit("Hero_Hair_V2")));    // i18n-ignore: test resource path
+  CHECK((ShortShaderName(lit("SampleGame/Chara/Hero_Brow_V2")) == lit("Hero_Brow_V2")));    // i18n-ignore: test resource path
+}
+
+TEST_CASE("Event browser timing columns start with hotspots and toggle independently",
+          "[eventbrowser][filter]")
+{
+  CHECK(IsTimingColumn(COL_GPU_MS));
+  CHECK(IsTimingColumn(COL_GPU_PERCENT));
+  CHECK(IsTimingColumn(COL_DURATION));
+  CHECK_FALSE(IsTimingColumn(COL_EID));
+  CHECK_FALSE(IsTimingColumn(COL_NAME));
+  CHECK((NextTimingOrder(COL_GPU_MS, -1, Qt::AscendingOrder) == Qt::DescendingOrder));
+  CHECK((NextTimingOrder(COL_GPU_MS, COL_GPU_MS, Qt::DescendingOrder) == Qt::AscendingOrder));
+  CHECK((NextTimingOrder(COL_GPU_MS, COL_GPU_MS, Qt::AscendingOrder) == Qt::DescendingOrder));
+  CHECK((NextTimingOrder(COL_GPU_PERCENT, COL_GPU_MS, Qt::DescendingOrder) == Qt::DescendingOrder));
+}
+
+TEST_CASE("Event browser shader filter matches the de-duplicated selected event set",
+          "[eventbrowser][filter]")
+{
+  QSet<uint32_t> selectedEvents = {14, 27, 91};
+
+  CHECK(EventFilterModel::MatchesShaderEventFilter(14, selectedEvents, true));
+  CHECK(EventFilterModel::MatchesShaderEventFilter(27, selectedEvents, true));
+  CHECK_FALSE(EventFilterModel::MatchesShaderEventFilter(28, selectedEvents, true));
+  CHECK(EventFilterModel::MatchesShaderEventFilter(28, selectedEvents, false));
+
+  // Selecting multiple shaders may point at the same Draw / Dispatch. The filter model receives
+  // the union, so each EID is represented once before its GPU time is included in the summary.
+  selectedEvents.insert(27);
+  CHECK(selectedEvents.size() == 3);
 }
 
 TEST_CASE("Event browser has draw/dispatch-oriented stock filters", "[eventbrowser][filter]")
