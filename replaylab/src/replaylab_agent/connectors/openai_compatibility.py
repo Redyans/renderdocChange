@@ -5,6 +5,7 @@ invocation, where a fresh callback run isolates any discarded stream chunks.
 """
 from __future__ import annotations
 import asyncio
+import json
 from typing import Any
 import logging
 import math
@@ -14,12 +15,104 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from copy import deepcopy
 
+from ..errors import ProviderRequestError
 from ..provider_diagnostics import provider_failure_metadata
 
 _OPTIONAL = frozenset({"temperature", "top_p", "seed", "store", "reasoning",
                       "reasoning_effort", "stream_options", "parallel_tool_calls", "user"})
 _TYPES: dict[type, type] = {}
 PROVIDER_RETRY_ATTEMPT = "bread_provider_retry_attempt"
+
+
+def _valid_id(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _invalid_call_ids(payload):
+    # Check the final wire representation. Chat gateways can also forward
+    # tool calls to Responses, translating tool_call_id into call_id.
+    for item in payload.get("input") or ():
+        if isinstance(item, dict) and item.get("type") in {
+            "function_call", "function_call_output", "custom_tool_call",
+            "custom_tool_call_output", "computer_call", "computer_call_output",
+        } and not _valid_id(item.get("call_id")):
+            return True
+    for message in payload.get("messages") or ():
+        if message.get("role") == "tool" and not _valid_id(message.get("tool_call_id")):
+            return True
+        if any(not _valid_id(call.get("id")) for call in message.get("tool_calls") or ()):
+            return True
+    return False
+
+
+def _repair_call_ids(messages):
+    """Reconcile only unambiguous calls in one assistant/result batch.
+
+    LangChain serializes both a Responses content block and the structured
+    tool_calls entry when their IDs differ. Never mutate the graph checkpoint,
+    infer from order, use an fc_ item ID or invent a result for a missing call.
+    """
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    repaired = list(messages)
+    for index, message in enumerate(messages):
+        if not isinstance(message, AIMessage) or not message.tool_calls:
+            continue
+        results = {}
+        for pos in range(index + 1, len(messages)):
+            result = messages[pos]
+            if not isinstance(result, ToolMessage):
+                break
+            if _valid_id(result.tool_call_id):
+                results[result.tool_call_id] = result.name
+        calls = list(message.tool_calls)
+        used = {c.get("id") for c in calls if _valid_id(c.get("id"))}
+        updates = {}
+        for i, call in enumerate(calls):
+            name = call.get("name")
+            if not name or _valid_id(call.get("id")):
+                continue
+            missing = [c for c in calls if c.get("name") == name and not _valid_id(c.get("id"))]
+            ids = [key for key, tool in results.items() if key not in used and tool == name]
+            if len(missing) == len(ids) == 1:
+                calls[i] = dict(call, id=ids[0])
+                used.add(ids[0])
+                updates["tool_calls"] = calls
+        if isinstance(message.content, list):
+            content = list(message.content)
+            for i, block in enumerate(content):
+                if not isinstance(block, dict) or block.get("type") not in {"function_call", "tool_call"}:
+                    continue
+                key = "call_id" if block["type"] == "function_call" else "id"
+                if _valid_id(block.get(key)):
+                    continue
+                args = block.get("arguments") if key == "call_id" else block.get("args")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except (ValueError, RecursionError):
+                        continue
+                ids = [c["id"] for c in calls if c.get("id") in results
+                       and c["name"] == block.get("name") and c["args"] == args
+                       and (not results[c["id"]] or results[c["id"]] == c["name"])]
+                if len(ids) == 1:
+                    content[i] = dict(block, **{key: ids[0]})
+                    updates["content"] = content
+        if updates:
+            repaired[index] = message.model_copy(update=updates)
+    return repaired
+
+
+def _check_gateway_call_id_error(error):
+    # Some gateways wrap a deterministic input validation error in HTTP 503.
+    # Do not retry the same request or expose the server's raw diagnostic.
+    text = str(error)[:4096].lower()
+    if all(part in text for part in ("invalid type", "call_id", "expected a string", "got null")):
+        raise ProviderRequestError(
+            "模型服务拒绝了工具调用标识（call_id 为空）。请检查中转服务是否完整转发工具调用和结果，"
+            "或选择支持工具调用的原生 Responses 接口后新建会话。",
+            error_code="provider-configuration",
+        ) from error
 
 
 def _retry_delay(error: Exception, attempt: int) -> float | None:
@@ -127,7 +220,21 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
         return model_type(**config)  # Existing lightweight embedding/test adapters.
     adapter_type = _TYPES.get(model_type)
     if adapter_type is None:
-        class CompatibleOpenAI(model_type):
+        class CheckedOpenAI(model_type):
+            def _get_request_payload(self, input_, *, stop=None, **kwargs):
+                payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+                if not _invalid_call_ids(payload):
+                    return payload
+                messages = _repair_call_ids(self._convert_input(input_).to_messages())
+                payload = super()._get_request_payload(messages, stop=stop, **kwargs)
+                if _invalid_call_ids(payload):
+                    raise ProviderRequestError(
+                        "工具调用缺少可匹配的 call_id，已停止发送。请新建会话并检查模型服务是否返回完整的工具标识。",
+                        error_code="provider-configuration",
+                    )
+                return payload
+
+        class CompatibleOpenAI(CheckedOpenAI):
             _bread_config: dict = PrivateAttr(default_factory=dict)
             _bread_rejected: set = PrivateAttr(default_factory=set)
             _bread_delegate: Any = PrivateAttr(default=None)
@@ -187,7 +294,7 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
                 old, new = urlsplit(str(self._bread_config["base_url"])), urlsplit(str(updated["base_url"]))
                 if (old.scheme, old.netloc) != (new.scheme, new.netloc):
                     return False
-                delegate = model_type(**updated)
+                delegate = CheckedOpenAI(**updated)
                 self._bread_config, self._bread_rejected, self._bread_delegate = updated, rejected, delegate
                 logging.getLogger(__name__).info(
                     "OpenAI-compatible route selected: endpoint=%s surface=%s omittedOptional=%s",
@@ -203,6 +310,7 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
                         return await method(messages, stop=stop, run_manager=run_manager,
                                             **{k:v for k,v in kwargs.items() if k not in self._bread_rejected})
                     except Exception as error:
+                        _check_gateway_call_id_error(error)
                         if attempt == 3 or not self._negotiate(error, attempted):
                             raise
 
@@ -215,6 +323,7 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
                         return method(messages, stop=stop, run_manager=run_manager,
                                       **{k:v for k,v in kwargs.items() if k not in self._bread_rejected})
                     except Exception as error:
+                        _check_gateway_call_id_error(error)
                         if attempt == 3 or not self._negotiate(error, attempted):
                             raise
 
@@ -231,6 +340,7 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
                             yield chunk
                         return
                     except Exception as error:
+                        _check_gateway_call_id_error(error)
                         if published or attempt == 3 or not self._negotiate(error, attempted):
                             raise
 
@@ -247,6 +357,7 @@ def compatible_chat_model(model_type, config: dict[str, Any], *, require_reasoni
                             yield chunk
                         return
                     except Exception as error:
+                        _check_gateway_call_id_error(error)
                         if published or attempt == 3 or not self._negotiate(error, attempted):
                             raise
 

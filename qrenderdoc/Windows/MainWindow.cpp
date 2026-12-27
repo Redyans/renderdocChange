@@ -23,6 +23,9 @@
  ******************************************************************************/
 
 #include "MainWindow.h"
+#if defined(Q_OS_WIN)
+#include "ShaderSourceExplorer.h"
+#endif
 #include <QDesktopServices>
 #include <QDirIterator>
 #include <QFileDialog>
@@ -176,6 +179,8 @@ MainWindow::MainWindow(ICaptureContext &ctx) : QMainWindow(NULL), ui(new Ui::Mai
   const QString analysisTool = QCoreApplication::applicationDirPath() + lit("/BreadFrames.exe");
   if(QFileInfo::exists(analysisTool))
   {
+    ui->menu_Tools->addAction(tr("Unity shader source analysis..."), this,
+                              [this]() { ShaderSourceExplorer::open(this, m_Ctx); });
     ui->menu_Tools->addAction(tr("Frame comparison and profiling..."), this, [this, analysisTool]() {
       QStringList args;
       if(m_Ctx.IsCaptureLoaded() && m_Ctx.IsCaptureLocal())
@@ -677,6 +682,9 @@ MainWindow::~MainWindow()
   // wrapper. Keep ownership of the native status bar until Qt tears it down.
   setUpdatesEnabled(false);
   PythonContext::InvalidateNativeQtObject(ui->statusBar);
+  // A PySide search for a docked panel may also have wrapped its native manager.
+  // Prevent a recursive manager destructor during PythonShell's final collection.
+  PythonContext::InvalidateNativeQtObject(ui->toolWindowManager);
 
   // A child's destructor can delete or reparent another widget in this snapshot.
   QList<QPointer<QWidget>> widgets;
@@ -868,6 +876,10 @@ void MainWindow::OnCaptureTrigger(const QString &exe, const QString &workingDir,
   }
   th->deleteLater();
 
+  QString logPath = QString::fromUtf8(RENDERDOC_GetLogFile());
+  if(logPath.isEmpty())
+    logPath = tr("Diagnostic log path is unavailable.");
+
   if(ret.result.code == ResultCode::JDWPFailure)
   {
     RDDialog::critical(
@@ -879,16 +891,19 @@ void MainWindow::OnCaptureTrigger(const QString &exe, const QString &workingDir,
            "if another android tool such as Android Studio is interfering with the debug "
            "connection.\n\n"
            "Close <b>all</b> instances of Android Studio or other Android programs "
-           "and try again.</html>")
-            .arg(exe));
+           "and try again.<br/><br/>Diagnostic log: %2</html>")
+            .arg(exe.toHtmlEscaped())
+            .arg(logPath.toHtmlEscaped()));
     return;
   }
 
   if(ret.result.code != ResultCode::Succeeded)
   {
-    RDDialog::critical(
-        this, tr("Error launching capture"),
-        tr("Error launching %1 for capture.\n\n%2").arg(exe).arg(ret.result.Message()));
+    RDDialog::critical(this, tr("Error launching capture"),
+                       tr("Error launching %1 for capture.\n\n%2\n\nDiagnostic log: %3")
+                           .arg(exe.toHtmlEscaped())
+                           .arg(QString::fromUtf8(ret.result.Message().c_str()).toHtmlEscaped())
+                           .arg(logPath.toHtmlEscaped()));
     return;
   }
 
@@ -4062,6 +4077,16 @@ void MainWindow::on_action_Python_Shell_triggered()
     ToolWindowManager::raiseToolWindow(py);
   else
     ui->toolWindowManager->addToolWindow(py, mainToolArea());
+}
+
+void MainWindow::on_action_Performance_Monitor_triggered()
+{
+  CaptureContext &ctx = static_cast<CaptureContext &>(m_Ctx);
+  QWidget *monitor = ctx.GetPerformanceMonitor();
+  if(ui->toolWindowManager->toolWindows().contains(monitor))
+    ToolWindowManager::raiseToolWindow(monitor);
+  else
+    ui->toolWindowManager->addToolWindow(monitor, mainToolArea());
 }
 
 void MainWindow::on_action_API_Monitor_triggered()

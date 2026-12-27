@@ -24,7 +24,12 @@
 
 #include "LiveCapture.h"
 #include <QDesktopServices>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QPointer>
+#include <QSharedPointer>
+#include <QTemporaryDir>
 #include <QHostInfo>
 #include <QJsonArray>
 #include <QMenu>
@@ -100,6 +105,12 @@ LiveCapture::LiveCapture(ICaptureContext &ctx, const QString &hostname, const QS
   ui->setupUi(this);
 
   m_Disconnect.release();
+
+  m_MonitorTimeout.setSingleShot(true);
+  m_MonitorTimeout.setInterval(90000);
+  QObject::connect(&m_MonitorTimeout, &QTimer::timeout, this, [this]() {
+    finishMonitorCapture(tr("Capture timed out. Check the target connection and available disk space."));
+  });
 
   QObject::connect(&childUpdateTimer, &QTimer::timeout, this, &LiveCapture::childUpdate);
   childUpdateTimer.setSingleShot(false);
@@ -188,6 +199,7 @@ LiveCapture::LiveCapture(ICaptureContext &ctx, const QString &hostname, const QS
 
 LiveCapture::~LiveCapture()
 {
+  finishMonitorCapture(tr("Capture target disconnected."));
   for(ClosedCallback cb : m_CloseCallbacks)
     cb(this);
 
@@ -305,7 +317,8 @@ QJsonObject LiveCapture::RequestBreadFrameCapture(int frameCount)
     reason = QStringLiteral("capture-target-not-ready");
   else if(frameCount < 1 || frameCount > 30)
     reason = QStringLiteral("invalid-frame-count");
-  else if(m_BreadPendingFrames.loadAcquire() || countdownTimer.isActive() ||
+  else if(!m_MonitorToken.isEmpty() || m_BreadPendingFrames.loadAcquire() ||
+          countdownTimer.isActive() ||
           m_TriggerCapture.available() || m_QueueCapture.available() ||
           (m_BreadCaptureRequestAge.isValid() && !m_BreadCaptureRequestAge.hasExpired(60000) &&
            m_ReceivedCaptureCount - m_BreadCaptureBaseline < m_BreadRequestedFrames))
@@ -326,6 +339,59 @@ QJsonObject LiveCapture::RequestBreadFrameCapture(int frameCount)
   return result;
 }
 
+bool LiveCapture::MonitorReady() const
+{
+  return isReadyToCapture() && !m_IgnoreThreadClosed && m_MonitorToken.isEmpty() &&
+         !countdownTimer.isActive() && !m_CaptureInProgress && !m_TriggerCapture.available() &&
+         !m_QueueCapture.available() && !m_BreadPendingFrames.loadAcquire() &&
+         !(m_ManualFrames > 0 && !m_ManualRequestAge.hasExpired(60000)) &&
+         !(m_BreadCaptureRequestAge.isValid() && !m_BreadCaptureRequestAge.hasExpired(60000) &&
+           m_ReceivedCaptureCount - m_BreadCaptureBaseline < m_BreadRequestedFrames);
+}
+
+bool LiveCapture::RequestMonitorCapture(const QString &token, int frames, const QString &directory)
+{
+  if(!MonitorReady() || token.isEmpty() || frames < 1 || frames > 3 ||
+     !QDir::isAbsolutePath(directory) || !QFileInfo(directory).isDir())
+    return false;
+
+  m_MonitorToken = token;
+  m_MonitorRemaining = frames;
+  {
+    QMutexLocker lock(&m_MonitorRequestLock);
+    m_QueuedMonitor.generation = ++m_MonitorGeneration;
+    m_QueuedMonitor.frames = frames;
+    m_QueuedMonitor.directory = directory;
+    m_MonitorPending.storeRelease(1);
+  }
+  m_MonitorTimeout.start();
+  return true;
+}
+
+void LiveCapture::finishMonitorCapture(const QString &error)
+{
+  if(m_MonitorToken.isEmpty())
+    return;
+
+  ++m_MonitorGeneration;
+  m_MonitorPending.storeRelease(0);
+  m_MonitorTimeout.stop();
+  const QString token = m_MonitorToken;
+  m_MonitorToken.clear();
+  m_MonitorRemaining = 0;
+  emit monitorCaptureFinished(token, error);
+}
+
+void LiveCapture::manualCaptureRequested(int frames)
+{
+  // A manual command takes precedence. TargetControl has no request IDs, so
+  // never assign its next NewCapture to a superseded timeline request.
+  m_ManualFrames = frames;
+  m_ManualRequestAge.start();
+  if(!m_MonitorToken.isEmpty())
+    finishMonitorCapture(tr("Monitoring capture interrupted by another capture request."));
+}
+
 rdcarray<rdcstr> LiveCapture::GetAPIs()
 {
   rdcarray<rdcstr> ret;
@@ -336,6 +402,7 @@ rdcarray<rdcstr> LiveCapture::GetAPIs()
 
 void LiveCapture::QueueCapture(int frameNumber, int numFrames)
 {
+  manualCaptureRequested(numFrames);
   m_QueueCaptureFrameNum = frameNumber;
   m_CaptureNumFrames = numFrames;
   m_QueueCapture.release();
@@ -529,6 +596,7 @@ void LiveCapture::on_childProcesses_itemActivated(QListWidgetItem *item)
 
 void LiveCapture::on_queueCap_clicked()
 {
+  manualCaptureRequested(int(ui->numFrames->value()));
   m_CaptureNumFrames = (int)ui->numFrames->value();
   m_QueueCaptureFrameNum = (int)ui->captureFrame->value();
   m_QueueCapture.release();
@@ -536,6 +604,7 @@ void LiveCapture::on_queueCap_clicked()
 
 void LiveCapture::on_triggerImmediateCapture_clicked()
 {
+  manualCaptureRequested(int(ui->numFrames->value()));
   m_CaptureNumFrames = (int)ui->numFrames->value();
   m_TriggerCapture.release();
 }
@@ -767,6 +836,7 @@ void LiveCapture::captureCountdownTick()
 
   if(m_CaptureCounter == 0)
   {
+    manualCaptureRequested(int(ui->numFrames->value()));
     m_CaptureNumFrames = (int)ui->numFrames->value();
     ui->triggerDelayedCapture->setEnabled(true);
     ui->triggerDelayedCapture->setText(tr("Capture After Delay"));
@@ -1413,8 +1483,11 @@ void LiveCapture::captureCopied(uint32_t ID, const QString &localPath)
   }
 }
 
-void LiveCapture::captureAdded(const QString &name, const NewCaptureData &newCapture)
+void LiveCapture::captureAdded(const QString &name, const NewCaptureData &newCapture,
+                               bool monitor, bool saved)
 {
+  if(!monitor && m_ManualFrames > 0)
+    --m_ManualFrames;
   Capture *cap = new Capture();
 
   cap->name = name;
@@ -1430,7 +1503,9 @@ void LiveCapture::captureAdded(const QString &name, const NewCaptureData &newCap
                    .copy(0, 0, newCapture.thumbWidth, newCapture.thumbHeight);
 
   cap->remoteID = newCapture.captureId;
-  cap->saved = false;
+  cap->saved = saved;
+  cap->opened = false;
+  cap->monitorCapture = monitor;
   cap->path = newCapture.path;
   cap->local = newCapture.local;
   cap->frameNumber = newCapture.frameNumber;
@@ -1457,6 +1532,7 @@ void LiveCapture::captureAdded(const QString &name, const NewCaptureData &newCap
 
 void LiveCapture::connectionClosed()
 {
+  finishMonitorCapture(tr("Capture target disconnected."));
   ui->progressLabel->setVisible(false);
   ui->progressBar->setVisible(false);
 
@@ -1468,6 +1544,10 @@ void LiveCapture::connectionClosed()
     if(ui->captures->count() == 1)
     {
       Capture *cap = GetCapture(ui->captures->item(0));
+
+      // Timeline captures are opened explicitly by the user from a marker.
+      if(cap->monitorCapture)
+        return;
 
       // only auto-open a non-local capture if we are successfully connected
       // to this machine as a remote context
@@ -1598,6 +1678,44 @@ void LiveCapture::connectionThreadEntry()
     ui->connectionStatus->setText(tr("Established"));
   });
 
+  // TargetControl serialises copy requests by capture ID. Keep monitor copies
+  // on this connection thread and out of the manual Save As path. The file is
+  // never published until its size and RDC header have been checked.
+  struct Transfer
+  {
+    int generation = 0;
+    NewCaptureData capture;
+    QSharedPointer<QTemporaryDir> staging;
+    QString destination;
+  };
+  MonitorRequest active;
+  QMap<uint32_t, Transfer> copies;
+  auto publish = [this, target](const Transfer &transfer, bool saved) {
+    const int generation = transfer.generation;
+    NewCaptureData cap = transfer.capture;
+    if(saved)
+    {
+      cap.path = transfer.destination;
+      cap.local = true;
+    }
+    GUIInvoke::call(this, [this, target, cap, generation, saved]() {
+      captureAdded(target, cap, true, saved);
+      if(generation != m_MonitorGeneration.loadAcquire() || m_MonitorToken.isEmpty())
+        return;
+      if(!saved)
+      {
+        finishMonitorCapture(tr("Could not save the RDC. Check disk space and the capture list."));
+        return;
+      }
+      --m_MonitorRemaining;
+      m_MonitorTimeout.start();
+      QPointer<LiveCapture> owner(this);
+      emit monitorFrameReady(m_MonitorToken, cap.captureId, cap.frameNumber, QString(cap.path));
+      if(owner && generation == m_MonitorGeneration.loadAcquire() && m_MonitorRemaining == 0)
+        finishMonitorCapture(QString());
+    });
+  };
+
   // Auto-send monitor script if one was configured in CaptureDialog.
   // This is checked inside the message loop via m_SendMonitorScript semaphore,
   // because SetMonitorScriptPath() may be called after the connection is already established
@@ -1672,6 +1790,8 @@ void LiveCapture::connectionThreadEntry()
       GUIInvoke::call(this, [this, progress]() {
         if(progress >= 0.0f && progress < 1.0f)
         {
+          if(!m_MonitorToken.isEmpty())
+            m_MonitorTimeout.start();
           ui->progressLabel->setText(tr("Copy in Progress:"));
           ui->progressLabel->setVisible(true);
           ui->progressBar->setVisible(true);
@@ -1685,6 +1805,24 @@ void LiveCapture::connectionThreadEntry()
         }
       });
     });
+
+    // Drain queued messages before the trigger. In particular, reconnecting
+    // targets first announce their previously captured frames.
+    if(msg.type == TargetControlMessageType::Noop && m_MonitorPending.loadAcquire())
+    {
+      MonitorRequest queued;
+      {
+        QMutexLocker lock(&m_MonitorRequestLock);
+        if(m_MonitorPending.fetchAndStoreOrdered(0))
+          queued = m_QueuedMonitor;
+      }
+      if(queued.frames > 0 && queued.generation == m_MonitorGeneration.loadAcquire() &&
+         conn->Connected())
+      {
+        active = queued;
+        conn->TriggerCapture(uint32_t(active.frames));
+      }
+    }
 
     if(msg.type == TargetControlMessageType::RegisterAPI)
     {
@@ -1707,7 +1845,8 @@ void LiveCapture::connectionThreadEntry()
     {
       float progress = msg.capProgress;
       GUIInvoke::call(this, [this, progress]() {
-        if(progress >= 0.0f && progress < 1.0f)
+        m_CaptureInProgress = progress >= 0.0f && progress < 1.0f;
+        if(m_CaptureInProgress)
         {
           ui->progressLabel->setText(tr("Capture in Progress:"));
           ui->progressLabel->setVisible(true);
@@ -1728,8 +1867,35 @@ void LiveCapture::connectionThreadEntry()
       NewCaptureData cap = msg.newCapture;
       if(cap.api.isEmpty())
         cap.api = conn->GetAPI();
-      QString name = conn->GetTarget();
-      GUIInvoke::call(this, [this, name, cap]() { captureAdded(name, cap); });
+      if(active.frames > 0 && active.generation == m_MonitorGeneration.loadAcquire() &&
+         cap.frameNumber != ~0U && !copies.contains(cap.captureId))
+      {
+        --active.frames;
+        Transfer transfer;
+        transfer.generation = active.generation;
+        transfer.capture = cap;
+        const QDir folder(active.directory);
+        // i18n-ignore: relative capture and private staging filenames.
+        transfer.destination = folder.filePath(QFormatStr("frame-%1-%2.rdc")
+                                                   .arg(cap.frameNumber)
+                                                   .arg(cap.captureId));
+        // i18n-ignore: private temporary directory template.
+        transfer.staging.reset(new QTemporaryDir(folder.filePath(lit(".transfer-XXXXXX"))));
+        if(!transfer.staging->isValid() || QFileInfo::exists(transfer.destination))
+        {
+          publish(transfer, false);
+          continue;
+        }
+        // i18n-ignore: temporary filename private to this transfer.
+        const QString path = transfer.staging->filePath(lit("capture.part"));
+        copies.insert(cap.captureId, transfer);
+        conn->CopyCapture(cap.captureId, path);
+      }
+      else
+      {
+        QString name = conn->GetTarget();
+        GUIInvoke::call(this, [this, name, cap]() { captureAdded(name, cap); });
+      }
     }
 
     if(msg.type == TargetControlMessageType::CaptureCopied)
@@ -1737,7 +1903,23 @@ void LiveCapture::connectionThreadEntry()
       uint32_t capID = msg.newCapture.captureId;
       QString path = msg.newCapture.path;
 
-      GUIInvoke::call(this, [this, capID, path]() { captureCopied(capID, path); });
+      if(copies.contains(capID))
+      {
+        Transfer transfer = copies.take(capID);
+        QFile file(path);
+        // i18n-ignore: fixed transfer filename, binary RDC magic.
+        bool valid = path == transfer.staging->filePath(lit("capture.part")) &&
+                     file.open(QIODevice::ReadOnly) && file.size() > 8 &&
+                     (!transfer.capture.byteSize || uint64_t(file.size()) == transfer.capture.byteSize) &&
+                     file.read(4) == "RDOC";
+        file.close();
+        // QFile::rename refuses to overwrite an existing destination.
+        publish(transfer, valid && file.rename(transfer.destination));
+      }
+      else
+      {
+        GUIInvoke::call(this, [this, capID, path]() { captureCopied(capID, path); });
+      }
     }
 
     if(msg.type == TargetControlMessageType::NewChild)
@@ -1793,6 +1975,9 @@ void LiveCapture::connectionThreadEntry()
       GUIInvoke::call(this, [this, status]() { emit monitorStatusReceived(status); });
     }
   }
+
+  for(const Transfer &transfer : copies)
+    publish(transfer, false);
 
   if(conn)
   {

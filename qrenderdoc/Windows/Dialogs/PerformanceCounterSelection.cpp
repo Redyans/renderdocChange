@@ -23,13 +23,27 @@
  ******************************************************************************/
 
 #include "PerformanceCounterSelection.h"
+#include <QApplication>
+#include <QLabel>
 #include <QMenu>
+#include <QPointer>
+#include <QTemporaryDir>
+#include "Code/QRDUtils.h"
 #include <QSet>
 #include "Code/Interface/QRDInterface.h"
 #include "Code/Resources.h"
 #include "ui_PerformanceCounterSelection.h"
 
 #include <unordered_map>
+
+#if defined(Q_OS_WIN) && defined(_WIN64)
+#include <windows.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <wincrypt.h>
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
+#endif
 
 #define JSON_ID "rdocPerformanceCounterSettings"
 #define JSON_VER 1
@@ -43,6 +57,73 @@ inline uint qHash(const GPUCounter &t)
 
 namespace
 {
+#if defined(Q_OS_WIN) && defined(_WIN64)
+QString NvPerfPluginPath()
+{
+  // i18n-ignore: fixed NVIDIA SDK path in the active RenderDoc profile.
+  return ConfigFilePath(lit("plugins/nv/nvperf_grfx_host.dll"));
+}
+
+bool IsNvPerfHost(const QString &path)
+{
+  QFile file(path);
+  IMAGE_DOS_HEADER dos = {};
+  IMAGE_NT_HEADERS64 nt = {};
+  if(!file.open(QIODevice::ReadOnly) || file.size() > 512LL * 1024 * 1024 ||
+     file.read((char *)&dos, sizeof(dos)) != sizeof(dos) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+     dos.e_lfanew < 0 || !file.seek(dos.e_lfanew) ||
+     file.read((char *)&nt, sizeof(nt)) != sizeof(nt) || nt.Signature != IMAGE_NT_SIGNATURE ||
+     nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+     !(nt.FileHeader.Characteristics & IMAGE_FILE_DLL) ||
+     nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+    return false;
+
+  // Check for the graphics loader entry point without executing the selected DLL.
+  uchar *mapped = file.map(0, file.size());
+  if(!mapped)
+    return false;
+  const bool found = QByteArray::fromRawData((const char *)mapped, int(file.size()))
+                         .contains("NVPA_GetProcAddress");
+  file.unmap(mapped);
+  return found;
+}
+
+bool HasNvidiaSignature(const QString &path)
+{
+  const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+  WINTRUST_FILE_INFO file = {};
+  file.cbStruct = sizeof(file);
+  file.pcwszFilePath = native.c_str();
+  WINTRUST_DATA data = {};
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.fdwRevocationChecks = WTD_REVOKE_NONE;
+  data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &file;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  bool valid = false;
+  if(WinVerifyTrust(NULL, &policy, &data) == ERROR_SUCCESS)
+  {
+    CRYPT_PROVIDER_DATA *provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+    CRYPT_PROVIDER_SGNR *signer =
+        provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
+    if(signer && signer->csCertChain && signer->pasCertChain[0].pCert)
+    {
+      wchar_t org[256] = {};
+      char oid[] = szOID_ORGANIZATION_NAME;
+      if(CertGetNameStringW(signer->pasCertChain[0].pCert, CERT_NAME_ATTR_TYPE, 0, oid, org,
+                            DWORD(sizeof(org) / sizeof(org[0]))) > 1)
+        valid = _wcsicmp(org, L"NVIDIA Corporation") == 0;
+    }
+  }
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  WinVerifyTrust(NULL, &policy, &data);
+  return valid;
+}
+#endif
+
 enum class CounterFamily
 {
   Unknown,
@@ -174,11 +255,39 @@ PerformanceCounterSelection::PerformanceCounterSelection(ICaptureContext &ctx,
 
   setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
 
+  m_NvPerfStatus = new QLabel(this);
+  m_NvPerfStatus->setWordWrap(true);
+  m_NvPerfStatus->setTextFormat(Qt::PlainText);
+  m_NvPerfStatus->hide();
+  ui->verticalLayout_2->addWidget(m_NvPerfStatus);
+
+#if defined(Q_OS_WIN) && defined(_WIN64)
+  if(!m_Ctx.Replay().CurrentRemote().IsConnected())
+  {
+    QHBoxLayout *nvButtons = new QHBoxLayout();
+    QPushButton *importButton = new QPushButton(tr("Import NVIDIA SDK..."), this);
+    importButton->setAutoDefault(false);
+    importButton->setToolTip(tr("Import the signed nvperf_grfx_host.dll for local NVIDIA replay."));
+    connect(importButton, &QPushButton::clicked, this, &PerformanceCounterSelection::ImportNvPerf);
+    nvButtons->addWidget(importButton);
+    // i18n-ignore: NVIDIA's official Graphics SDK download address.
+    const QString link = lit("https://developer.nvidia.com/nsight-perf-sdk/get-started");
+    // i18n-ignore: HTML wrapper only, the link caption is translated separately.
+    QLabel *download = new QLabel(lit("<a href=\"%1\">%2</a>").arg(link, tr("Get SDK")), this);
+    download->setOpenExternalLinks(true);
+    download->setToolTip(link);
+    nvButtons->addWidget(download);
+    ui->verticalLayout_2->addLayout(nvButtons);
+  }
+#endif
+
   ui->counterTree->setColumns({QString()});
   ui->counterTree->setHeaderHidden(true);
 
   connect(ui->counterTree, &RDTreeWidget::currentItemChanged,
           [this](RDTreeWidgetItem *item, RDTreeWidgetItem *) -> void {
+            if(!item)
+              return;
             const QVariant d = item->data(0, CounterDescriptionRole);
 
             if(d.isValid())
@@ -253,21 +362,22 @@ PerformanceCounterSelection::PerformanceCounterSelection(ICaptureContext &ctx,
 
   ui->counterTree->setMouseTracking(true);
 
+  ui->sampleCounters->setEnabled(false);
   QPointer<PerformanceCounterSelection> ptr(this);
-  ctx.Replay().AsyncInvoke([this, ptr, selectedCounters](IReplayController *controller) {
+  ctx.Replay().AsyncInvoke([ptr, selectedCounters](IReplayController *controller) {
     QVector<CounterDescription> counterDescriptions;
     for(const GPUCounter counter : controller->EnumerateCounters())
     {
       counterDescriptions.append(controller->DescribeCounter(counter));
     }
 
-    if(ptr)
-    {
-      GUIInvoke::call(this, [counterDescriptions, selectedCounters, this]() {
-        SetCounters(counterDescriptions);
-        SetSelectedCounters(selectedCounters);
-      });
-    }
+    GUIInvoke::call(qApp, [ptr, counterDescriptions, selectedCounters]() {
+      if(!ptr)
+        return;
+      ptr->SetCounters(counterDescriptions);
+      ptr->SetSelectedCounters(selectedCounters);
+      ptr->ui->sampleCounters->setEnabled(true);
+    });
   });
 }
 
@@ -275,6 +385,77 @@ PerformanceCounterSelection::~PerformanceCounterSelection()
 {
   delete ui;
 }
+
+#if defined(Q_OS_WIN) && defined(_WIN64)
+void PerformanceCounterSelection::ImportNvPerf()
+{
+  const QString title = tr("NVIDIA Nsight Perf SDK");
+  // i18n-ignore: fixed portable SDK location and official module filename.
+  const QString bundled = QDir(qApp->applicationDirPath()).filePath(lit("plugins/nv/nvperf_grfx_host.dll"));
+  const QString input = RDDialog::getOpenFileName(
+      this, title, QFileInfo::exists(bundled) ? bundled : QDir::homePath(),
+      tr("Nsight Perf SDK for Graphics (nvperf_grfx_host.dll)"));
+  if(input.isEmpty())
+    return;
+
+  const QString target = NvPerfPluginPath();
+  const QString display = QDir::toNativeSeparators(target);
+  if(QFileInfo(input).fileName().compare(QFileInfo(target).fileName(), Qt::CaseInsensitive) != 0)
+  {
+    RDDialog::critical(this, title, tr("Select nvperf_grfx_host.dll from the Windows x64 Graphics SDK."));
+    return;
+  }
+  const bool replacing = QFileInfo::exists(target);
+  if(replacing && RDDialog::question(this, title, tr("Replace the installed NVIDIA library at %1?").arg(display),
+                                     QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+    return;
+
+  QString error;
+  LambdaThread *worker = new LambdaThread([&error, input, target, replacing]() {
+    const QString folder = QFileInfo(target).absolutePath();
+    if(!QDir().mkpath(folder))
+    {
+      error = tr("Cannot create the plugin directory. Check write permissions.");
+      return;
+    }
+    // i18n-ignore: private temporary directory pattern for staging a local DLL.
+    QTemporaryDir staging(QDir(folder).filePath(lit("nvperf-XXXXXX")));
+    const QString candidate = staging.filePath(QFileInfo(target).fileName());
+    if(!staging.isValid() || !QFile::copy(input, candidate))
+    {
+      error = tr("Cannot copy the library. Check file access and free space.");
+      return;
+    }
+    if(!IsNvPerfHost(candidate))
+    {
+      error = tr("This file is not a Windows x64 Nsight Perf SDK graphics library.");
+      return;
+    }
+    if(!HasNvidiaSignature(candidate))
+    {
+      error = tr("The NVIDIA digital signature could not be verified. Use the original signed DLL.");
+      return;
+    }
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replacing ? MOVEFILE_REPLACE_EXISTING : 0);
+    if(!MoveFileExW(QDir::toNativeSeparators(candidate).toStdWString().c_str(),
+                    QDir::toNativeSeparators(target).toStdWString().c_str(), flags))
+      error = tr("Cannot install the library. Close other replay sessions and check write permissions.");
+  });
+  worker->start();
+  ShowProgressDialog(this, tr("Verifying NVIDIA library..."), [worker]() { return !worker->isRunning(); });
+  worker->wait();
+  delete worker;
+  if(!error.isEmpty())
+  {
+    RDDialog::critical(this, title, error);
+    return;
+  }
+  m_NvPerfStatus->setText(tr("NVIDIA SDK imported. Restart RdcBread and reopen the capture."));
+  m_NvPerfStatus->show();
+  RDDialog::information(this, title, tr("Installed at %1. Restart RdcBread and reopen the capture. "
+                                        "Available counters depend on the replay GPU and driver.").arg(display));
+}
+#endif
 
 void PerformanceCounterSelection::SetCounters(const QVector<CounterDescription> &descriptions)
 {
@@ -288,6 +469,23 @@ void PerformanceCounterSelection::SetCounters(const QVector<CounterDescription> 
 
   for(const CounterDescription &desc : descriptions)
   {
+    // The NVIDIA backend returns a synthetic diagnostic instead of a sampleable counter.
+    // Exclude it from both tree selection (including parent toggles) and saved presets.
+    if(desc.resultByteWidth == 0 || desc.resultType == CompType::Typeless)
+    {
+      if(IsNvidiaCounter(desc.counter))
+      {
+        if(m_Ctx.Replay().CurrentRemote().IsConnected())
+          m_NvPerfStatus->setText(tr("NVIDIA counters unavailable on the remote replay device."));
+        else if(desc.name.contains("Could not find Nsight Perf SDK"_lit))
+          m_NvPerfStatus->setText(tr("Nsight Perf SDK missing. Import nvperf_grfx_host.dll to enable NVIDIA counters."));
+        else
+          m_NvPerfStatus->setText(tr("NVIDIA counters unavailable. Check the Nsight Perf SDK version and driver."));
+        m_NvPerfStatus->setToolTip(QString(desc.name));
+        m_NvPerfStatus->show();
+      }
+      continue;
+    }
     m_CounterToUuid[desc.counter] = desc.uuid;
     m_UuidToCounter[desc.uuid] = desc.counter;
 
@@ -335,7 +533,14 @@ void PerformanceCounterSelection::SetCounters(const QVector<CounterDescription> 
     }
 
     RDTreeWidgetItem *counterItem = new RDTreeWidgetItem();
-    counterItem->setText(0, desc.name);
+    QString label = desc.name;
+    if(desc.counter == GPUCounter::EventGPUDuration)
+      label = tr("GPU (ms)");
+    else if(desc.counter == GPUCounter::VSInvocations)
+      label = tr("VS invocations");
+    else if(desc.counter == GPUCounter::PSInvocations)
+      label = tr("PS/FS invocations");
+    counterItem->setText(0, label);
     counterItem->setData(0, CounterDescriptionRole, desc.description);
     counterItem->setData(0, CounterIdRole, (uint32_t)desc.counter);
     counterItem->setCheckState(0, Qt::Unchecked);
@@ -344,6 +549,16 @@ void PerformanceCounterSelection::SetCounters(const QVector<CounterDescription> 
 
     m_CounterToTreeItem[desc.counter] = counterItem;
   }
+  if(!m_CounterToTreeItem.contains(GPUCounter::VSInvocations) &&
+     !m_CounterToTreeItem.contains(GPUCounter::PSInvocations))
+  {
+    QLabel *note = new QLabel(tr("This replay device and API do not expose standard VS or PS/FS invocation counters."), this);
+    note->setWordWrap(true);
+    ui->verticalLayout_2->addWidget(note);
+  }
+  if(ui->counterTree->topLevelItemCount() > 0 &&
+     ui->counterTree->topLevelItem(0)->childCount() <= 16)
+    ui->counterTree->expandItem(ui->counterTree->topLevelItem(0));
 }
 
 QList<GPUCounter> PerformanceCounterSelection::GetSelectedCounters() const

@@ -33,6 +33,7 @@ class PerformanceCounterSelection;
 
 struct ICaptureContext;
 class QListWidgetItem;
+class QLabel;
 class RDTreeWidgetItem;
 
 class PerformanceCounterSelection : public QDialog
@@ -58,6 +59,10 @@ private slots:
   void on_enabledCounters_activated(const QModelIndex &index);
 
 private:
+  QLabel *m_NvPerfStatus = NULL;
+#if defined(Q_OS_WIN) && defined(_WIN64)
+  void ImportNvPerf();
+#endif
   void SetCounters(const QVector<CounterDescription> &descriptions);
   void expandToNode(RDTreeWidgetItem *node);
   void updateParentCheckState(RDTreeWidgetItem *item);

@@ -54,6 +54,7 @@
 #include "Windows/APIInspector.h"
 #include "Windows/AI/AIAssistant.h"
 #include "Windows/ApiMonitorWindow.h"
+#include "Windows/PerformanceMonitor.h"
 #include "Windows/BufferViewer.h"
 #include "Windows/BookmarksView.h"
 #include "Windows/CommentView.h"
@@ -65,6 +66,8 @@
 #include "Windows/Dialogs/LiveCapture.h"
 #include "Windows/Dialogs/SettingsDialog.h"
 #include "Windows/EventBrowser.h"
+#include "Windows/FrameMetrics.h"
+#include <QPointer>
 #include "Windows/LogView.h"
 #include "Windows/MainWindow.h"
 #include "Windows/PerformanceCounterViewer.h"
@@ -83,6 +86,217 @@
 #include "version.h"
 
 #include "pipestate.inl"
+
+FrameMetrics &FrameMetrics::Get(ICaptureContext &ctx)
+{
+  CaptureContext &capture = static_cast<CaptureContext &>(ctx);
+  if(!capture.m_FrameMetrics)
+    capture.m_FrameMetrics.reset(new FrameMetrics(capture));
+  return *capture.m_FrameMetrics;
+}
+
+QString FrameMetrics::Milliseconds(double seconds)
+{
+  const double ms = seconds * 1000.0;
+  return QString::number(ms, 'f', ms < 0.001 ? 6 : ms < 0.1 ? 4 : 3);
+}
+
+BreadDraw::Stats FrameMetrics::Collect(const rdcarray<ActionDescription> &actions)
+{
+  BreadDraw::Stats total;
+  for(const ActionDescription &action : actions)
+  {
+    if(!action.children.empty())
+    {
+      const auto group = Collect(action.children);
+      m_Groups.insert(action.eventId, group);
+      total.Add(group);
+      continue;
+    }
+    if(!(action.flags & (ActionFlags::Drawcall | ActionFlags::MeshDispatch)))
+      continue;
+    const auto stats = BreadDraw::Calculate(action, m_Ctx.GetStructuredFile(),
+                                            m_Ctx.APIProps().pipelineType,
+                                            m_Topologies.value(action.eventId, Topology::Unknown));
+    if(stats.draws)
+    {
+      m_Draws.insert(action.eventId, stats);
+      total.Add(stats);
+    }
+  }
+  return total;
+}
+
+const QMap<uint32_t, BreadDraw::Stats> &FrameMetrics::Draws()
+{
+  if(m_Groups.isEmpty() && m_Ctx.IsCaptureLoaded())
+    m_Groups.insert(0, Collect(m_Ctx.CurRootActions()));
+  return m_Draws;
+}
+
+BreadDraw::Stats FrameMetrics::StatsForEID(uint32_t eid)
+{
+  Draws();
+  auto it = m_Draws.constFind(eid);
+  return it == m_Draws.cend() ? m_Groups.value(eid) : it.value();
+}
+
+const rdcarray<CounterResult> &FrameMetrics::Timings() const
+{
+  static const rdcarray<CounterResult> empty;
+  auto it = m_Values.constFind(GPUCounter::EventGPUDuration);
+  return it == m_Values.cend() ? empty : it.value();
+}
+
+void FrameMetrics::Results(const QList<GPUCounter> &counters,
+                           rdcarray<CounterDescription> &descriptions,
+                           rdcarray<CounterResult> &results) const
+{
+  results = Timings();
+  descriptions.clear();
+  for(GPUCounter id : counters)
+  {
+    if(id == GPUCounter::EventGPUDuration || !m_Descriptions.contains(id))
+      continue;
+    descriptions.push_back(m_Descriptions.value(id));
+    results.append(m_Values.constFind(id).value());
+  }
+}
+
+void FrameMetrics::SetTopologies(const QMap<uint32_t, Topology> &topologies)
+{
+  if(topologies.isEmpty() || topologies == m_Topologies)
+    return;
+  m_Topologies = topologies;
+  m_Groups.clear();
+  m_Draws.clear();
+  if(m_Ctx.m_EventBrowser)
+    m_Ctx.m_EventBrowser->GeometryChanged();
+  if(m_Ctx.m_PerformanceCounterViewer)
+    m_Ctx.m_PerformanceCounterViewer->MetricsChanged();
+}
+
+void FrameMetrics::RetainSelection(const QList<GPUCounter> &counters)
+{
+  // NVIDIA exposes many metrics. Bound the cache to the current selection plus shared timing.
+  for(auto it = m_Values.begin(); it != m_Values.end();)
+  {
+    if(it.key() == GPUCounter::EventGPUDuration || counters.contains(it.key()))
+      ++it;
+    else
+    {
+      m_Descriptions.remove(it.key());
+      it = m_Values.erase(it);
+    }
+  }
+}
+
+void FrameMetrics::Notify()
+{
+  if(m_Ctx.m_EventBrowser)
+    m_Ctx.m_EventBrowser->MetricsChanged();
+  if(m_Ctx.m_PerformanceCounterViewer)
+    m_Ctx.m_PerformanceCounterViewer->MetricsChanged();
+}
+
+void FrameMetrics::EventFilterChanged()
+{
+  if(m_Ctx.m_PerformanceCounterViewer)
+    m_Ctx.m_PerformanceCounterViewer->EventFilterChanged();
+}
+
+void FrameMetrics::Invalidate()
+{
+  ++m_Generation;
+  ++m_Revision;
+  m_InFlight.clear();
+  m_Values.clear();
+  m_Descriptions.clear();
+  Notify();
+}
+
+void FrameMetrics::Request(const QList<GPUCounter> &counters, bool force)
+{
+  if(!m_Ctx.IsCaptureLoaded())
+    return;
+
+  QList<GPUCounter> requested;
+  for(GPUCounter id : counters)
+  {
+    if(m_InFlight.contains(id) || (!force && m_Values.contains(id)))
+      continue;
+    m_InFlight.append(id);
+    requested.append(id);
+  }
+  if(requested.isEmpty())
+    return;
+
+  struct Batch
+  {
+    QMap<GPUCounter, CounterDescription> descriptions;
+    QMap<GPUCounter, rdcarray<CounterResult>> values;
+  };
+  const uint64_t generation = m_Generation;
+  QPointer<FrameMetrics> owner(this);
+  m_Ctx.Replay().AsyncInvoke([owner, generation, requested](IReplayController *r) {
+    auto batch = std::make_shared<Batch>();
+    const auto supported = r->EnumerateCounters();
+    rdcarray<GPUCounter> ids;
+    for(GPUCounter id : requested)
+    {
+      if(!supported.contains(id))
+        continue;
+      const CounterDescription desc = r->DescribeCounter(id);
+      if((desc.resultType != CompType::Float && desc.resultType != CompType::UInt) ||
+         (desc.resultByteWidth != 4 && desc.resultByteWidth != 8))
+        continue;
+      if(id == GPUCounter::EventGPUDuration &&
+         (desc.resultType != CompType::Float || desc.unit != CounterUnit::Seconds))
+        continue;
+      batch->descriptions.insert(id, desc);
+      ids.push_back(id);
+    }
+    if(!ids.empty())
+    {
+      qInfo() << "FrameMetrics: FetchCounters, count" << int(ids.size()) << "duration"
+              << ids.contains(GPUCounter::EventGPUDuration);
+      const auto values = r->FetchCounters(ids);
+      for(const CounterResult &value : values)
+      {
+        const auto desc = batch->descriptions.constFind(value.counter);
+        if(desc == batch->descriptions.cend())
+          continue;
+        if(value.counter == GPUCounter::EventGPUDuration)
+        {
+          const double seconds = desc->resultByteWidth == 4 ? double(value.value.f) : value.value.d;
+          if(qIsFinite(seconds) && seconds > 0.0 && seconds < 60.0)
+            batch->values[value.counter].push_back(CounterResult(value.eventId, value.counter, seconds));
+        }
+        else
+          batch->values[value.counter].push_back(value);
+      }
+    }
+
+    GUIInvoke::call(qApp, [owner, generation, requested, batch]() {
+      if(!owner || generation != owner->m_Generation || !owner->m_Ctx.IsCaptureLoaded())
+        return;
+      for(GPUCounter id : requested)
+      {
+        owner->m_InFlight.removeAll(id);
+        if(batch->descriptions.contains(id))
+          owner->m_Descriptions.insert(id, batch->descriptions.value(id));
+        else
+          owner->m_Descriptions.remove(id);
+        owner->m_Values[id] = std::move(batch->values[id]);
+        if(id == GPUCounter::EventGPUDuration)
+          ++owner->m_Revision;
+      }
+      owner->Notify();
+    });
+  });
+  Notify();
+}
+
 
 CaptureContext::PublishedPipelineState::PublishedPipelineState(IReplayController *controller)
 {
@@ -1841,6 +2055,9 @@ void CaptureContext::CloseCapture()
   if(!m_CaptureLoaded)
     return;
 
+  // Invalidate queued counter completions before any viewer releases its capture.
+  m_FrameMetrics.reset();
+
   // Cancel any in-progress interactive scrub so a stale settle can't fire against a closed capture.
   m_Scrubbing = false;
   m_ScrubCommitPending = false;
@@ -2825,6 +3042,8 @@ void CaptureContext::RegisterReplacement(ResourceId from, ResourceId to)
 
   m_OrigToReplacedResources[from] = to;
   m_ReplacedToOrigResources[to] = from;
+  if(m_FrameMetrics)
+    m_FrameMetrics->Invalidate();
 
   CacheResources();
 
@@ -2840,6 +3059,8 @@ void CaptureContext::UnregisterReplacement(ResourceId id)
   {
     m_ReplacedToOrigResources.remove(it.value());
     m_OrigToReplacedResources.remove(it.key());
+    if(m_FrameMetrics)
+      m_FrameMetrics->Invalidate();
   }
 
   CacheResources();
@@ -3693,6 +3914,17 @@ IPythonShell *CaptureContext::GetPythonShell()
   return m_PythonShell;
 }
 
+QWidget *CaptureContext::GetPerformanceMonitor()
+{
+  if(!m_PerformanceMonitor)
+  {
+    m_PerformanceMonitor = CreatePerformanceMonitor(*this, m_MainWindow);
+    m_PerformanceMonitor->setObjectName(QStringLiteral("performanceMonitor"));
+    setupDockWindow(m_PerformanceMonitor, true);
+  }
+  return m_PerformanceMonitor;
+}
+
 ApiMonitorWindow *CaptureContext::GetApiMonitorWindow()
 {
   if(m_ApiMonitorWindow)
@@ -4259,6 +4491,8 @@ QWidget *CaptureContext::CreateBuiltinWindow(const rdcstr &objectName)
   {
     return GetPythonShell()->Widget();
   }
+  else if(objectName == "performanceMonitor")
+    return GetPerformanceMonitor();
   else if(objectName == "apiMonitorWindow")
   {
     return GetApiMonitorWindow()->Widget();
@@ -4307,6 +4541,8 @@ void CaptureContext::BuiltinWindowClosed(QWidget *window)
     m_TimelineBar = NULL;
   else if(m_PythonShell && m_PythonShell->Widget() == window)
     m_PythonShell = NULL;
+  else if(m_PerformanceMonitor == window)
+    m_PerformanceMonitor = NULL;
   else if(m_ApiMonitorWindow && m_ApiMonitorWindow->Widget() == window)
     m_ApiMonitorWindow = NULL;
   else if(m_AIAssistant && m_AIAssistant->Widget() == window)

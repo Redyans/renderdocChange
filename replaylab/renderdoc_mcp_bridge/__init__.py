@@ -10125,6 +10125,64 @@ def _manual_shared_shader_original(ctrl, original_resource, event, stage_name,
     }
 
 
+def _check_manual_glsl_bindings(original, target):
+    """Check native GL names and types where a register-based catalog is incomplete.
+
+    GL reflection gives multiple unrelated blocks and textures binding 0. The
+    virtual $Globals block has no byte extent and its offsets are program-local
+    uniform locations. Neither fact is a license to drop the corresponding
+    inputs. Compare both live reflections by name before the checked relink.
+    This manual-edit check grants no reusable ABI or restore receipt.
+    """
+    def collect(reflection):
+        if _shader_encoding_token(getattr(reflection, "encoding", "")) != "glsl":
+            raise RuntimeError("Expected native GLSL reflection for both programs")
+        values = _compiled_shader_interface(reflection)
+        resources = {}
+
+        def add(group, name, item):
+            key = (group, name)
+            if not name or key in resources:
+                raise RuntimeError("Missing or ambiguous GLSL binding name in %s" % group)
+            resources[key] = item
+
+        for group in _INTERFACE_USAGE_KEYS:
+            for entry in values[group]:
+                name = entry.get("name") or entry.get("varName")
+                # Used components describe data flow rather than linkage.
+                entry.pop("channelUsedMask", None)
+                add(group, name, entry)
+        for block in values["constantBlocks"]:
+            if block["bufferBacked"]:
+                if block["byteSize"] <= 0 or block["layoutCompleteness"] != "complete":
+                    raise RuntimeError("Incomplete GLSL uniform block layout: %s" % block["name"])
+                block.pop("index", None)
+                add("uniform block", block["name"], block)
+            else:
+                if (block["name"] != "$Globals" or block["byteSize"] != 0
+                        or block["inlineDataBytes"] or block["compileConstants"]):
+                    raise RuntimeError("Unknown GLSL default uniform layout")
+                raw_block = reflection.constantBlocks[block["index"]]
+                if not raw_block.variables:
+                    raise RuntimeError("No GLSL default uniform types were reflected")
+                for uniform in raw_block.variables:
+                    info = _shader_constant_type_dict(uniform.type)
+                    if (info["elements"] < 1 or (not info["members"] and (
+                            _physical_base_type(info["baseType"]) in ("", "unknown")
+                            or info["rows"] < 1 or info["columns"] < 1))):
+                        raise RuntimeError("Incomplete GLSL default uniform type")
+                    add("uniform", str(uniform.name), info)
+        return tuple(values[key] for key in _INTERFACE_STRUCTURAL_KEYS), resources
+
+    before, available = collect(original)
+    after, requested = collect(target)
+    if before != after:
+        raise RuntimeError("The GLSL stage or entry interface changed")
+    for key, value in requested.items():
+        if available.get(key) != value:
+            raise RuntimeError("The captured GLSL %s is missing or incompatible: %s" % key)
+
+
 def _manual_shader_target_key(record):
     return tuple(record.get(key) for key in (
         "captureToken", "api", "encoding", "expectedOriginalResourceId",
@@ -10880,6 +10938,8 @@ def _shared_shader_replacement_response(record, idempotent=False,
             "targetBuiltOnce": not (idempotent or metadata_only or record.get("targetCacheHit")),
             "targetReused": bool(idempotent or metadata_only or record.get("targetCacheHit")),
         })
+    if record.get("glslBindingsChecked") is True:
+        result["glslBindingsChecked"] = True
     if record.get("timingsMs") is not None:
         result["timingsMs"] = dict(record["timingsMs"])
     if validation_mode:
@@ -11183,6 +11243,12 @@ def _apply_shader_candidate_shared_resource(params):
     apply_started = time.monotonic()
     timings = {}
     abi_validation_mode = str(params.get("abi_validation_mode", "") or "").strip().lower()
+    check_glsl = abi_validation_mode == "manual-glsl-reflection"
+    if check_glsl:
+        if params.get("encoding") != "glsl" or params.get("entry_point") != "main":
+            raise ValueError("GLSL binding checks require a native GLSL main entry")
+        # This remains a manual edit, not an ABI lease or a signed restore.
+        abi_validation_mode = "manual-fast"
     manual_fast = abi_validation_mode == "manual-fast"
     expected_session = ""
     if manual_fast or "expected_capture_session_id" in params:
@@ -11482,8 +11548,9 @@ def _apply_shader_candidate_shared_resource(params):
                 _capture_session_id, requested_stage, entry_point,
                 original_resource_id, event["expectedOriginalSha256"],
                 candidate_sha256, abi_sha256)
+            may_reuse = not check_glsl or (existing and existing.get("glslBindingsChecked") is True)
             exact = bool(
-                existing is not None and
+                existing is not None and may_reuse and
                 (manual_fast or existing.get("abiValidationMode") != "manual-fast") and
                 existing.get("familyId") == family_id and
                 existing.get("workspaceId") == workspace_id and
@@ -11491,7 +11558,7 @@ def _apply_shader_candidate_shared_resource(params):
                 existing.get("abiRequestId") == request_id and
                 existing.get("abiReportSha256") == report_sha256)
             metadata_only = bool(
-                existing is not None and
+                existing is not None and may_reuse and
                 (manual_fast or existing.get("abiValidationMode") != "manual-fast") and
                 existing.get("familyId") == family_id and not exact and handoff is None)
             if exact or metadata_only:
@@ -11524,7 +11591,8 @@ def _apply_shader_candidate_shared_resource(params):
             # GLSL receipts seal source, not machine code. A new driver build
             # must still reflect that exact source and validate the resulting
             # interface, even when a prior source/ABI pair was authenticated.
-            reflect_target = not manual_fast and (restore_payload is None or encoding_name == "glsl")
+            reflect_target = check_glsl or (
+                not manual_fast and (restore_payload is None or encoding_name == "glsl"))
             target_entries = list(ctrl.GetShaderEntryPoints(new_target) or []) if reflect_target else []
             target_entry = _exact_shader_entry(
                 target_entries, entry_point, requested_stage)
@@ -11541,7 +11609,10 @@ def _apply_shader_candidate_shared_resource(params):
                         getattr(target_reflection, "encoding", "")) != "glsl")):
                 raise RuntimeError(
                     "The built target shader does not match candidate bytes")
-            if manual_fast:
+            if check_glsl:
+                _check_manual_glsl_bindings(live["reflection"], target_reflection)
+                interface_compatible = True
+            elif manual_fast:
                 # The user chose direct editing. Driver compilation/pipeline
                 # creation is required, but candidate ABI validation is not.
                 interface_compatible = True
@@ -11756,6 +11827,8 @@ def _apply_shader_candidate_shared_resource(params):
         "uiSynchronized": True,
         "targetCacheHit": bool(outcome.get("targetCacheHit", False)),
     }
+    if check_glsl:
+        record["glslBindingsChecked"] = True
     if manual_fast:
         record["sourceSha256"] = manual_source_sha256
         record["targetProfile"] = params.get("expected_profile")

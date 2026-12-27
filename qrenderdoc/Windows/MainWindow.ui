@@ -163,6 +163,7 @@
     <addaction name="action_Launch_Application_Window"/>
     <addaction name="action_AI_Assistant"/>
     <addaction name="action_Python_Shell"/>
+    <addaction name="action_Performance_Monitor"/>
     <addaction name="action_API_Monitor"/>
     <addaction name="action_Event_Browser"/>
     <addaction name="action_Texture_Viewer"/>
@@ -272,6 +273,11 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+A</string>
+   </property>
+  </action>
+  <action name="action_Performance_Monitor">
+   <property name="text">
+    <string>Live Performance Monitor</string>
    </property>
   </action>
   <action name="action_API_Monitor">

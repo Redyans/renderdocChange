@@ -28,6 +28,8 @@
 #include <QIcon>
 #include <QLabel>
 #include <QSet>
+#include <atomic>
+#include <memory>
 #include "Code/Interface/QRDInterface.h"
 
 namespace Ui
@@ -39,6 +41,9 @@ class QSpacerItem;
 class QToolButton;
 class QTimer;
 class QTextStream;
+class QLineEdit;
+class QComboBox;
+class QMenu;
 class FlowLayout;
 struct EventItemTag;
 class RDLabel;
@@ -48,6 +53,7 @@ class RDLineEdit;
 class RDToolButton;
 class RDTextEdit;
 class QListWidget;
+class QTreeWidget;
 class QCheckBox;
 class QCompleter;
 class QStringListModel;
@@ -150,8 +156,15 @@ public:
   // Draw and dispatch timing from the current replay, or -1 when unavailable.
   double EventMilliseconds(uint32_t eid) const;
   double EventPercent(uint32_t eid) const;
+  // Raw EventGPUDuration for any action, including clears, copies and resolves. Unlike
+  // EventMilliseconds this is not restricted to draw/dispatch work and its percentage uses the
+  // complete timed action total.
+  double EventDurationMilliseconds(uint32_t eid) const;
+  double EventDurationPercent(uint32_t eid) const;
   QString TimingDevice() const { return m_TimingDevice; }
-  void RequestGpuTimes();
+  void RequestGpuTimes(bool force = false);
+  void MetricsChanged();
+  void GeometryChanged();
   Q_SIGNAL void gpuTimingsChanged();
 
   // ICaptureViewer
@@ -216,9 +229,37 @@ private slots:
 private:
   void UpdateTimingLayout();
   void PopulateTimingMenu();
+  void BuildShaderFilterMenu();
+  void ScanShaderBindings();
+  void RefreshShaderFilterMenu();
+  void ApplyShaderFilter();
+  void UpdateShaderFilterSummary();
+  int ShaderNameCategory(const QString &name) const;
   QString m_TimingDevice;
-  bool m_TimingPending = false;
+  uint64_t m_TimingRevision = 0;
   uint64_t m_TimingGeneration = 0;
+
+  struct ShaderFilterBinding
+  {
+    QString name;
+    QStringList paths;
+    int category = 4;
+    QSet<uint32_t> events;
+    double gpuMilliseconds = -1.0;
+  };
+  QToolButton *m_ShaderFilterButton = NULL;
+  QLabel *m_ShaderFilterTotals = NULL;
+  QFrame *m_ShaderFilterPopup = NULL;
+  QLineEdit *m_ShaderFilterSearch = NULL;
+  QComboBox *m_ShaderFilterCategory = NULL;
+  QComboBox *m_ShaderFilterSort = NULL;
+  QTreeWidget *m_ShaderFilterList = NULL;
+  QVector<ShaderFilterBinding> m_ShaderFilterBindings;
+  QSet<QString> m_SelectedShaderBindings;
+  bool m_ShaderFilterScanPending = false;
+  bool m_ShaderFilterScanComplete = false;
+  uint64_t m_ShaderFilterGeneration = 0;
+  std::shared_ptr<std::atomic<bool>> m_ShaderFilterCancel;
 
   void ExpandNode(QModelIndex idx);
 

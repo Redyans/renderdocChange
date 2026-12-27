@@ -28,6 +28,7 @@ import uuid
 
 
 try:
+    from . import shader_visual_compile as _visual_compiler
     from . import shader_console as _shader_console_protocol
     from . import shader_editor_client as _shader_save_client_protocol
     from . import project_shader_flow_graph as _shader_flow_graph
@@ -39,6 +40,11 @@ try:
     from . import project_shader_debug_snapshots as _shader_debug_snapshots
     from . import shader_navigation_history as _shader_navigation_history
 except (ImportError, ValueError):
+    _compiler_spec = importlib.util.spec_from_file_location(
+        "_bread_shader_visual_compile", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                    "shader_visual_compile.py"))
+    _visual_compiler = importlib.util.module_from_spec(_compiler_spec)
+    _compiler_spec.loader.exec_module(_visual_compiler)
     _navigation_spec = importlib.util.spec_from_file_location('_bread_shader_navigation_history',
         os.path.join(os.path.dirname(os.path.abspath(__file__)), 'shader_navigation_history.py'))
     _shader_navigation_history = importlib.util.module_from_spec(_navigation_spec)
@@ -677,6 +683,30 @@ def _build_workspace_snapshot_files(request):
             "watchedPaths": paths, "existingPaths": watched,
             "signature": after if not stale_sources and stable_during_read else None,
             "staleSources": stale_sources}
+
+
+def _is_glsl_document(document):
+    if not document:
+        return False
+    workspace = document.get("workspace") or {}
+    return (str(workspace.get("language") or "").lower() == "glsl" or
+            os.path.splitext(str(document.get("sourcePath") or ""))[1].lower()
+            in (".glsl", ".vert", ".frag", ".geom", ".tesc", ".tese", ".comp"))
+
+
+def _glsl_preview_stage(panel, document):
+    """Only OpenGL uses the read-only path. Leave Vulkan's Host ABI route intact."""
+    workspace = document.get("workspace") or {}
+    profile = workspace.get("targetProfile")
+    api = profile.get("apiEnvironment") if isinstance(profile, dict) else ""
+    if not api:
+        try:
+            api = panel.ctx.APIProps().pipelineType
+        except (RuntimeError, AttributeError):
+            api = workspace.get("api", "")
+    if str(api).lower().split(".")[-1] not in ("opengl", "opengles", "gles"):
+        return ""
+    return str(workspace.get("stage") or document.get("stage") or "unknown")
 
 
 def _new_snapshot_executor():
@@ -1592,10 +1622,6 @@ if HAS_QT:
             self.convert_button = QtWidgets.QPushButton(QtCore.QCoreApplication.translate(
                 "ReplayLabProjects", "Convert to HLSL"), self.top)
             self.convert_button.setObjectName("replaylabShaderWorkspaceConvertHLSLButton")
-            self.convert_button.setToolTip(QtCore.QCoreApplication.translate(
-                "ReplayLabProjects",
-                "Convert the saved GLSL into a separate editable HLSL workspace and validate it. "
-                "The original source is preserved."))
             self.convert_button.clicked.connect(self._convert_current_to_hlsl)
             self.convert_button.setVisible(False)
             actions.addWidget(self.convert_button)
@@ -1604,11 +1630,6 @@ if HAS_QT:
             # changed one is compiled first.
             self.replace_button = QtWidgets.QPushButton(QtCore.QCoreApplication.translate(
                 "ReplayLabProjects", "Use Compiled HLSL"), self.top)
-            self.replace_button.setToolTip(QtCore.QCoreApplication.translate(
-                "ReplayLabProjects",
-                "Switch the captured Shader between its original bytes and this "
-                "workspace's compiled HLSL. An unchanged source is applied without "
-                "recompiling."))
             self.replace_button.clicked.connect(self._toggle_replacement)
             actions.addWidget(self.replace_button)
             self._switch_results = queue.Queue()
@@ -5071,22 +5092,39 @@ if HAS_QT:
         # ---- original / compiled switch -------------------------------------
         def _update_conversion_button(self):
             document = self._current_document()
-            glsl = bool(document and os.path.splitext(str(document.get('sourcePath') or ''))[1].lower()
-                        in ('.glsl', '.vert', '.frag', '.geom', '.tesc', '.tese', '.comp'))
+            glsl = _is_glsl_document(document)
+            preview = glsl and _glsl_preview_stage(self, document)
             self.convert_button.setVisible(glsl)
-            self.convert_button.setEnabled(bool(glsl and document.get('available')
-                and document.get('documentKind') not in ('source-include', 'capture-source')
-                and not document.get('conversionInFlight')
+            if not glsl:
+                return
+            self.convert_button.setText(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Preview HLSL") if preview else QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Convert to HLSL"))
+            self.convert_button.setToolTip(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Translate the current OpenGL GLSL buffer into read-only HLSL. "
+                "The original source and replay stay unchanged.") if preview else QtCore.QCoreApplication.translate(
+                "ReplayLabProjects",
+                "Convert the saved GLSL into a separate editable HLSL workspace and validate it. "
+                "The original source is preserved."))
+            self.convert_button.setEnabled(bool(document.get('available')
+                and document.get('documentKind') != 'source-include'
+                and (preview or document.get('documentKind') != 'capture-source')
+                and not document.get('conversionInFlight') and not document.get('switchInFlight')
                 and not document.get('saveInFlight') and not document.get('commitUnknown')))
 
         def _convert_current_to_hlsl(self):
             document = self._current_document()
             if (not document or not document.get('available')
                     or document.get('conversionInFlight') or document.get('switchInFlight')
-                    or document.get('documentKind') in ('source-include', 'capture-source')):
+                    or document.get('documentKind') == 'source-include'):
                 return
-            extension = os.path.splitext(str(document.get('sourcePath') or ''))[1].lower()
-            if extension not in ('.glsl', '.vert', '.frag', '.geom', '.tesc', '.tese', '.comp'):
+            if not _is_glsl_document(document):
+                return
+            preview = _glsl_preview_stage(self, document)
+            if preview:
+                self._preview_current_hlsl(document, preview)
+                return
+            if document.get('documentKind') == 'capture-source':
                 return
             if (any(document.get(key) for key in ('dirty', 'saveInFlight', 'commitUnknown',
                                                   'pendingSave', 'conflict'))
@@ -5118,6 +5156,76 @@ if HAS_QT:
             self._snapshot_executor.submit(self._snapshot_owner, convert,
                 lambda value, error: self._hlsl_conversion_ready(request, value, error))
 
+        def _preview_current_hlsl(self, document, stage):
+            binding = self._current_capture_binding()
+            if (not binding or document.get('captureBinding') != binding or
+                    document.get('saveInFlight') or document.get('commitUnknown')):
+                return
+            source = str(document['editor'].GetText())
+            directory = QtCore.QCoreApplication.applicationDirPath()
+            request = {'workspaceId': document['workspaceId'], 'binding': dict(binding),
+                       'documentToken': document.get('documentToken'), 'preview': True,
+                       'sourceSha256': document.get('rawSha256'), 'textRevision': document.get('textRevision'),
+                       'projectSelectionPath': self.project_selection_path}
+            document['conversionInFlight'] = request
+            self._update_conversion_button()
+            self.status_label.setText(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Generating a read-only HLSL preview…"))
+
+            def convert():
+                return _visual_compiler.Compiler(directory).preview_glsl_hlsl(source, stage)
+
+            self._snapshot_executor.submit(self._snapshot_owner, convert,
+                lambda value, error: self._hlsl_conversion_ready(request, value, error))
+
+        def _show_hlsl_preview(self, document, result):
+            dialog = QtWidgets.QDialog(self.top)
+            dialog.setObjectName("breadGLSLPreview")
+            dialog.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+            dialog.setWindowTitle(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "HLSL preview · %1").replace("%1", str(document.get("fileName") or "")))
+            dialog.resize(940, 680)
+            layout = QtWidgets.QVBoxLayout(dialog)
+            notice = QtWidgets.QLabel(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Read-only translation of the current GLSL. This is not the original "
+                "Unity source and cannot be applied to OpenGL replay."), dialog)
+            notice.setWordWrap(True)
+            layout.addWidget(notice)
+            if result.get("es300"):
+                layout.addWidget(QtWidgets.QLabel(QtCore.QCoreApplication.translate(
+                    "ReplayLabProjects", "GLSL ES 300 uses 310 ES rules for this preview."), dialog))
+            tools = QtWidgets.QHBoxLayout()
+            layout.addLayout(tools)
+            search = QtWidgets.QLineEdit(dialog)
+            search.setPlaceholderText(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Find in HLSL (Ctrl+F)"))
+            tools.addWidget(search, 1)
+            copy_button = QtWidgets.QPushButton(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "Copy HLSL"), dialog)
+            copy_button.setAutoDefault(False)
+            tools.addWidget(copy_button)
+            editor = QtWidgets.QPlainTextEdit(dialog)
+            editor.setObjectName("breadGLSLPreviewCode")
+            editor.setReadOnly(True)
+            editor.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+            editor.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+            editor.setPlainText(result['text'])
+            layout.addWidget(editor, 1)
+
+            def find_next():
+                term = search.text()
+                if term and not editor.find(term):
+                    editor.moveCursor(QtGui.QTextCursor.Start)
+                    editor.find(term)
+
+            shortcut = QtWidgets.QShortcut(QtGui.QKeySequence.Find, dialog)
+            shortcut.activated.connect(search.setFocus)
+            search.returnPressed.connect(find_next)
+            copy_button.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(editor.toPlainText()))
+            dialog.show()
+            self.status_label.setText(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects", "HLSL preview ready. The original GLSL and replay are unchanged."))
+
         def _hlsl_conversion_ready(self, request, value, error):
             if not self._alive or self._shutting_down:
                 return
@@ -5131,6 +5239,17 @@ if HAS_QT:
                     or request['binding'] != self._current_capture_binding()
                     or request['sourceSha256'] != document.get('rawSha256')
                     or request['projectSelectionPath'] != self.project_selection_path):
+                return
+            if request.get('preview'):
+                if (document is not self._current_document() or
+                        request.get('textRevision') != document.get('textRevision')):
+                    return
+                if error or not isinstance(value, dict) or not value.get("text"):
+                    self.status_label.setText(QtCore.QCoreApplication.translate(
+                        "ReplayLabProjects", "Could not preview HLSL. Check that the GLSL is self-contained "
+                        "and that glslang and SPIRV-Cross are installed. %1").replace('%1', str(error)[:768]))
+                    return
+                self._show_hlsl_preview(document, value)
                 return
             if error:
                 self.status_label.setText(QtCore.QCoreApplication.translate(
@@ -5168,24 +5287,26 @@ if HAS_QT:
                 return
             workspace_id = self._current_workspace_id()
             document = self._documents.get(workspace_id)
-            if (not document or document.get("switchInFlight") or
-                    document.get("readOnly") or
-                    document.get("documentKind") in ("organization-preview", "source-include", "capture-source")):
-                if not document:
-                    button.setEnabled(False)
-                    button.setText(QtCore.QCoreApplication.translate(
-                        "ReplayLabProjects", "Use Compiled HLSL"))
-                else:
-                    button.setEnabled(False)
-                    button.setText(QtCore.QCoreApplication.translate(
-                        "ReplayLabProjects", "Use Compiled HLSL"))
-                return
-            button.setEnabled(bool(self._document_workspace_path(workspace_id, document)))
-            if self._applied_replacement_id(workspace_id, document):
+            glsl = _is_glsl_document(document)
+            button.setToolTip(QtCore.QCoreApplication.translate(
+                "ReplayLabProjects",
+                "Switch between the captured Shader and this workspace's compiled GLSL. "
+                "The HLSL preview is read-only.") if glsl else QtCore.QCoreApplication.translate(
+                "ReplayLabProjects",
+                "Switch the captured Shader between its original bytes and this "
+                "workspace's compiled HLSL. An unchanged source is applied without "
+                "recompiling."))
+            enabled = bool(document and not document.get("switchInFlight") and not document.get("readOnly")
+                           and document.get("documentKind") not in (
+                               "organization-preview", "source-include", "capture-source")
+                           and self._document_workspace_path(workspace_id, document))
+            button.setEnabled(enabled)
+            if enabled and self._applied_replacement_id(workspace_id, document):
                 button.setText(QtCore.QCoreApplication.translate(
                     "ReplayLabProjects", "Use Original Shader"))
             else:
                 button.setText(QtCore.QCoreApplication.translate(
+                    "ReplayLabProjects", "Use Compiled GLSL") if glsl else QtCore.QCoreApplication.translate(
                     "ReplayLabProjects", "Use Compiled HLSL"))
 
         def _toggle_replacement(self):
@@ -5219,6 +5340,8 @@ if HAS_QT:
                 "ReplayLabProjects",
                 "Restoring the captured Shader...") if applied else
                 QtCore.QCoreApplication.translate(
+                    "ReplayLabProjects", "Applying the compiled GLSL…") if _is_glsl_document(document) else
+                QtCore.QCoreApplication.translate(
                     "ReplayLabProjects",
                     "Applying the compiled HLSL (compiling first only if the source changed)..."))
             client = self._save_client
@@ -5251,16 +5374,17 @@ if HAS_QT:
                 elif document is not None:
                     if operation == "apply":    # i18n-ignore: live-edit operation identifier
                         document["appliedReplacementId"] = str(value.get("replacementId") or "")
-                        self.status_label.setText(
-                            QtCore.QCoreApplication.translate(
-                                "ReplayLabProjects",
-                                "Compiled HLSL applied (revision %1, recompiled)")
-                            if value.get("compiled") else
-                            QtCore.QCoreApplication.translate(
-                                "ReplayLabProjects",
-                                "Compiled HLSL applied (revision %1, no recompile needed)"))
-                        self.status_label.setText(self.status_label.text().replace(
-                            "%1", str(value.get("revision", ""))))
+                        if _is_glsl_document(document):
+                            message = (QtCore.QCoreApplication.translate(
+                                "ReplayLabProjects", "Compiled GLSL applied (revision %1, recompiled)")
+                                if value.get("compiled") else QtCore.QCoreApplication.translate(
+                                "ReplayLabProjects", "Compiled GLSL applied (revision %1, no recompile needed)"))
+                        else:
+                            message = (QtCore.QCoreApplication.translate(
+                                "ReplayLabProjects", "Compiled HLSL applied (revision %1, recompiled)")
+                                if value.get("compiled") else QtCore.QCoreApplication.translate(
+                                "ReplayLabProjects", "Compiled HLSL applied (revision %1, no recompile needed)"))
+                        self.status_label.setText(message.replace("%1", str(value.get("revision", ""))))
                     else:
                         document["appliedReplacementId"] = ""
                         self.status_label.setText(QtCore.QCoreApplication.translate(
@@ -6140,6 +6264,8 @@ if HAS_QT:
                     document["autoApplyError"]))
             elif document.get('conversionInFlight'):
                 self.status_label.setText(QtCore.QCoreApplication.translate(
+                    "ReplayLabProjects", "Generating a read-only HLSL preview…")
+                    if document['conversionInFlight'].get('preview') else QtCore.QCoreApplication.translate(
                     "ReplayLabProjects", "Converting and validating HLSL…"))
             elif (document.get("saveInFlight") or
                   document.get("commitUnknown")):

@@ -90,6 +90,11 @@ public:
   QJsonObject BreadCaptureStatus() const;
   QJsonObject RequestBreadFrameCapture(int frameCount);
 
+  // The caller matches device and PID first. A successful request publishes one
+  // monitorFrameReady per saved frame, then one monitorCaptureFinished.
+  bool MonitorReady() const;
+  bool RequestMonitorCapture(const QString &token, int frames, const QString &directory);
+
   void SetMonitorScriptPath(const QString &path);
   void SendMonitorScript(const QString &scriptSource);
   void SendMonitorControl(const QString &command);
@@ -107,6 +112,8 @@ public slots:
 signals:
   void monitorLogsReceived(QStringList logs);
   void monitorStatusReceived(QString status);
+  void monitorFrameReady(QString token, uint32_t id, uint32_t frameNumber, QString path);
+  void monitorCaptureFinished(QString token, QString error);
 
 private slots:
   void on_captures_itemSelectionChanged();
@@ -155,6 +162,7 @@ private:
 
     bool saved;
     bool opened;
+    bool monitorCapture = false;
 
     QString path;
     bool local;
@@ -186,7 +194,10 @@ private:
 
   void connectionThreadEntry();
   void captureCopied(uint32_t ID, const QString &localPath);
-  void captureAdded(const QString &name, const NewCaptureData &newCapture);
+  void captureAdded(const QString &name, const NewCaptureData &newCapture, bool monitor = false,
+                    bool saved = false);
+  void finishMonitorCapture(const QString &error);
+  void manualCaptureRequested(int frames);
   void connectionClosed();
 
   void selfClose();
@@ -260,6 +271,23 @@ private:
   int m_ReceivedCaptureCount = 0;
   int m_BreadCaptureBaseline = 0;
   QElapsedTimer m_BreadCaptureRequestAge;
+
+  struct MonitorRequest
+  {
+    int generation = 0;
+    int frames = 0;
+    QString directory;
+  };
+  QMutex m_MonitorRequestLock;
+  MonitorRequest m_QueuedMonitor;
+  QAtomicInt m_MonitorPending = 0;
+  QAtomicInt m_MonitorGeneration = 0;
+  QString m_MonitorToken;
+  int m_MonitorRemaining = 0;
+  QTimer m_MonitorTimeout;
+  int m_ManualFrames = 0;
+  QElapsedTimer m_ManualRequestAge;
+  bool m_CaptureInProgress = false;
 
   QList<Capture *> m_Captures;
 

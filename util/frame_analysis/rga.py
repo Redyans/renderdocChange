@@ -30,7 +30,7 @@ def list_asics(executable, timeout=20):
         raise FileNotFoundError(str(executable))
     command = [str(executable), '-s', 'vk-spv-offline', '--list-asics']
     try:
-        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=timeout, creationflags=CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise RuntimeError('RGA ASIC listing timed out')
@@ -82,7 +82,7 @@ def analyze(executable, source, api, stage, core, output_dir, timeout=180):
                                '--isa', '<ISA output>', '--analysis', '<statistics output>',
                                '--' + stage, '<exported shader.spv>']
             try:
-                proc = subprocess.run(command, cwd=temp, stdout=subprocess.PIPE,
+                proc = subprocess.run(command, cwd=temp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, timeout=timeout,
                                       creationflags=CREATE_NO_WINDOW)
             except subprocess.TimeoutExpired:

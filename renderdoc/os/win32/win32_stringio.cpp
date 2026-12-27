@@ -408,6 +408,27 @@ void GetDefaultFiles(const rdcstr &logBaseName, rdcstr &capture_filename, rdcstr
            1900 + now.tm_year, now.tm_mon + 1, now.tm_mday, now.tm_hour, now.tm_min, now.tm_sec);
 
   logging_filename = StringFormat::Wide2UTF8(temp_filename);
+
+  // Keep portable-app diagnostics beside the tool so a failure report has an obvious location.
+  // Captures retain their established temporary-directory default.
+  const rdcstr applicationDirectory = get_dirname(StringFormat::Wide2UTF8(curFile));
+  if(HasPortableMarker(applicationDirectory))
+  {
+    const rdcstr portableLog =
+        applicationDirectory + "/logs/" + logBaseName +
+        StringFormat::Fmt("_%04d.%02d.%02d_%02d.%02d.%02d_%u.log", 1900 + now.tm_year,
+                          now.tm_mon + 1, now.tm_mday, now.tm_hour, now.tm_min, now.tm_sec,
+                          (uint32_t)GetCurrentProcessId());
+    CreateParentDirectory(portableLog);
+    HANDLE probe = CreateFileW(StringFormat::UTF82Wide(portableLog).c_str(), FILE_APPEND_DATA,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if(probe != INVALID_HANDLE_VALUE)
+    {
+      CloseHandle(probe);
+      logging_filename = portableLog;
+    }
+  }
 }
 
 rdcstr GetHomeFolderFilename()

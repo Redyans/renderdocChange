@@ -498,6 +498,45 @@ class Compiler(object):
             raise CompilerError((process.stdout + process.stderr).decode("utf-8", errors="replace")[-32768:])
         return process.stdout, process.stderr.decode("utf-8", errors="replace")[-32768:]
 
+    def preview_glsl_hlsl(self, source, stage):
+        """Transpile a standalone editor snapshot. No workspace or replacement is produced."""
+        suffix = {"vertex": "vert", "vs": "vert", "pixel": "frag", "fragment": "frag",
+                  "ps": "frag", "fs": "frag", "compute": "comp", "cs": "comp",
+                  "geometry": "geom", "hull": "tesc", "domain": "tese",
+                  "tess_control": "tesc", "tess_eval": "tese"}.get(str(stage).lower())
+        if not suffix or not isinstance(source, str) or not source.strip():
+            raise CompilerError("Missing GLSL stage or source")
+        source = source.lstrip("\ufeff").rstrip("\0")
+        raw = source.encode("utf-8")
+        if "\0" in source or len(raw) > 4 * 1024 * 1024:
+            raise CompilerError("Invalid or oversized GLSL source")
+        # Do not let includes in a capture read local files. Look through
+        # preprocessor comments and continuations before checking directives.
+        joined = re.sub(r"\\\r?\n", "", source)
+        joined = re.sub(r"/\*.*?\*/", " ", joined, flags=re.S)
+        if re.search(r"#\s*include|GL_(?:GOOGLE_include_directive|ARB_shading_language_include)", joined):
+            raise CompilerError("GLSL preview requires self-contained source")
+        es300 = bool(re.search(r"(?m)^\s*#version\s+300\s+es\b", joined))
+        tools = []
+        for name in ("glslang", "spirv-cross"):
+            path = self._tool(name)
+            if self._origins.get(path) != "packaged":
+                raise CompilerError("Missing packaged compiler: " + name)
+            tools.append(path)
+        with tempfile.TemporaryDirectory(prefix="bread-glsl-preview-") as directory:
+            filename = "input." + suffix
+            with open(os.path.join(directory, filename), "wb") as handle:
+                handle.write(raw)
+            args = [tools[0], "-G", "--auto-map-bindings", "--auto-map-locations"]
+            if es300:
+                args += ["--glsl-version", "310es"]
+            self._run(args + ["-o", "module.spv", filename], directory, timeout_seconds=8)
+            converted, unused = self._run([tools[1], "module.spv", "--hlsl", "--shader-model", "50"],
+                                          directory, timeout_seconds=8)
+        if not converted.strip() or b"\0" in converted or len(converted) > 4 * 1024 * 1024:
+            raise CompilerError("Empty or oversized HLSL preview")
+        return {"text": converted.decode("utf-8-sig"), "es300": es300}
+
     def preprocess(self, source, language, entry_point, profile="", api="", snapshot=None, flags=None):
         if language not in ("hlsl", "glsl"):
             raise CompilerError("This source language has no visual-debug preprocessor")

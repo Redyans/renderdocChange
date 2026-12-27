@@ -32,7 +32,7 @@ namespace Ui
 class PerformanceCounterViewer;
 }
 
-class QTableWidgetItem;
+class QLabel;
 
 class PerformanceCounterItemModel;
 class PerformanceCounterFilterModel;
@@ -48,6 +48,8 @@ public:
   // IPerformanceCounterViewer
   QWidget *Widget() override { return this; }
   void UpdateDurationColumn() override;
+  void MetricsChanged();
+  void EventFilterChanged();
   // ICaptureViewer
   void OnCaptureLoaded() override;
   void OnCaptureClosed() override;
@@ -60,17 +62,14 @@ private slots:
   void on_saveCSV_clicked();
 
 private:
-  /*
-  QTableWidgetItem *MakeCounterResultItem(const CounterResult &result,
-                                          const CounterDescription &description);
-  */
-
   QList<GPUCounter> m_SelectedCounters;
 
   PerformanceCounterItemModel *m_ItemModel;
   PerformanceCounterFilterModel *m_FilterModel;
+  QLabel *m_Totals;
 
   Ui::PerformanceCounterViewer *ui;
   ICaptureContext &m_Ctx;
   void CaptureCounters();
+  void UpdateTotals();
 };

@@ -4,72 +4,49 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScrollArea>
 #include <QScrollBar>
+#include <QSet>
 #include <QSplitter>
 #include <QStyledItemDelegate>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <QToolTip>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include "Code/QRDUtils.h"
 #include "scintilla/include/qt/ScintillaEdit.h"
 #include "toolwindowmanager/ToolWindowManager.h"
-#include "EventBrowser.h"
+#include "ShaderDisplayName.h"
+#include "ShaderInstructionPopup.h"
+#include "ShaderSourceExplorer.h"
+#include "ShaderDrawReport.h"
+#include "UnityShaderCompare.h"
+#include <QSaveFile>
 
 namespace
 {
-int staticSpirvInstructions(const ShaderReflection *reflection)
-{
-  if(!reflection || reflection->rawBytes.size() < 20 || reflection->rawBytes.size() % 4 != 0)
-    return -1;
-  const byte *bytes = reflection->rawBytes.data();
-  uint32_t magic = 0;
-  memcpy(&magic, bytes, sizeof(magic));
-  if(magic != 0x07230203)
-    return -1;
-
-  const size_t words = reflection->rawBytes.size() / 4;
-  size_t pos = 5;
-  bool inFunction = false;
-  int count = 0;
-  while(pos < words)
-  {
-    uint32_t word = 0;
-    memcpy(&word, bytes + pos * 4, sizeof(word));
-    const uint32_t length = word >> 16;
-    const uint32_t opcode = word & 0xffff;
-    if(length == 0 || pos + length > words)
-      return -1;
-    if(opcode == 54)
-    {
-      if(inFunction)
-        return -1;
-      inFunction = true;
-    }
-    else if(opcode == 56)
-      inFunction = false;
-    else if(inFunction && opcode != 0 && opcode != 8 && opcode != 55 && opcode != 248 && opcode != 317)
-      ++count;
-    pos += length;
-  }
-  return inFunction ? -1 : count;
-}
-
 class NumericTableWidgetItem : public QTableWidgetItem
 {
 public:
@@ -183,166 +160,546 @@ void populate(QComboBox *box, const QJsonArray &options, const QString &selected
   box->setCurrentText(selected);
   box->setEnabled(box->count() > 0);
 }
+
+QString mixText(const QJsonObject &categories)
+{
+  QStringList parts;
+  for(auto it = categories.begin(); it != categories.end(); ++it)
+    if(it.value().toInt() > 0)
+      parts << categoryLabel(it.key()) + QLatin1Char(' ') + QString::number(it.value().toInt());
+  return parts.join(QStringLiteral(" · "));
+}
+
+QString shareText(int count, int total)
+{
+  if(total <= 0 || count < 0)
+    return QString(QChar(0x2014));
+  const double share = 100.0 * count / total;
+  if(count && share < 0.01)
+    return QStringLiteral("<0.01%");
+  return QString::number(share, 'f', 2) + QLatin1Char('%');
+}
+
+QString marginText(int count, int total, int mode)
+{
+  const QString n = QString::number(count);
+  const QString share = shareText(count, total);
+  if(mode == 1)
+    return n;
+  if(mode == 2)
+    return share;
+  if(mode == 3)
+    return QString();
+  return n + QStringLiteral("  ") + share.rightJustified(7, QLatin1Char(' '));
+}
+
+QJsonObject firstVariant(const QJsonObject &mali)
+{
+  for(const QJsonValue &shader :
+      mali.value(QStringLiteral("data")).toObject().value(QStringLiteral("shaders")).toArray())
+  {
+    const auto variants = shader.toObject().value(QStringLiteral("variants")).toArray();
+    if(!variants.isEmpty())
+      return variants.at(0).toObject();
+  }
+  return {};
+}
+
+struct PinnedShader
+{
+  QJsonObject result;
+  QString title, stage, source, entry;
+};
+PinnedShader baseline;
+
+QJsonObject rangeStats(const QMap<int, QJsonObject> &index, int first, int last)
+{
+  QJsonObject cats;
+  int count = 0;
+  for(auto it = index.lowerBound(first); it != index.end() && it.key() <= last; ++it)
+  {
+    const auto line = it.value();
+    count += line.value(QStringLiteral("count")).toInt();
+    const auto mix = line.value(QStringLiteral("categories")).toObject();
+    for(auto c = mix.begin(); c != mix.end(); ++c)
+      cats.insert(c.key(), cats.value(c.key()).toInt() + c.value().toInt());
+  }
+  return {{QStringLiteral("count"), count}, {QStringLiteral("categories"), cats}};
+}
+
+class CycleBar : public QStyledItemDelegate
+{
+public:
+  explicit CycleBar(QObject *p) : QStyledItemDelegate(p) {}
+  void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
+  {
+    QStyledItemDelegate::paint(p, opt, idx);
+    const double v = idx.data(Qt::UserRole).toDouble();
+    if(v <= 0)
+      return;
+    QRect r = opt.rect.adjusted(4, 0, -4, 0);
+    r.setTop(r.center().y() - 3);
+    r.setHeight(6);
+    p->fillRect(r, opt.palette.mid());
+    r.setWidth(qMax(1, qRound(r.width() * qMin(1.0, v))));
+    p->fillRect(r, idx.data(Qt::UserRole + 1).toBool() ? QColor(225, 126, 42) : QColor(66, 153, 205));
+  }
+};
 }
 
 ShaderPerformance::ShaderPerformance(ICaptureContext &ctx,
                                      std::shared_ptr<const ShaderReflection> shader,
                                      const QList<ScintillaEdit *> &editors, QWidget *parent)
-    : QFrame(parent), m_Ctx(ctx), m_Shader(shader)
+    : QFrame(parent), m_Ctx(ctx)
 {
-  QVBoxLayout *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(4, 2, 4, 2);
+  setObjectName(QStringLiteral("taShaderPerformance"));
+  setMinimumWidth(295);
+  m_Popup = new ShaderInstructionPopup(this);
+  auto layout = new QVBoxLayout(this);
+  layout->setContentsMargins(6, 4, 6, 4);
   layout->setSpacing(5);
-  setMinimumWidth(255);
-  m_Event = new QLabel(this);
-  m_Event->setTextFormat(Qt::PlainText);
-  m_Event->setWordWrap(true);
-  m_Event->setToolTip(tr("GPU time covers the entire draw or dispatch on the replay device."));
-  layout->addWidget(m_Event);
-  QHBoxLayout *controls = new QHBoxLayout();
+  auto line = [](QVBoxLayout *box) {
+    auto h = new QHBoxLayout();
+    h->setSpacing(5);
+    box->addLayout(h);
+    return h;
+  };
+  auto label = [](QString name) {
+    auto l = new QLabel();
+    l->setObjectName(name);
+    l->setTextFormat(Qt::PlainText);
+    l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    l->setWordWrap(true);
+    l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    return l;
+  };
+  auto h = line(layout);
+  m_Title = label(QStringLiteral("taShaderTitle"));
+  QFont bold = m_Title->font();
+  bold.setBold(true);
+  m_Title->setFont(bold);
+  h->addWidget(m_Title, 1);
+  m_Stage = new QComboBox(this);
+  m_Stage->setObjectName(QStringLiteral("taStage"));
+  m_Stage->setToolTip(tr("Open a shader bound at the current event."));
+  h->addWidget(m_Stage);
+  m_Run = new QPushButton(tr("Analyze"), this);
+  m_Run->setObjectName(QStringLiteral("taRun"));
+  h->addWidget(m_Run);
+  m_Status = label(QStringLiteral("taStatus"));
+  layout->addWidget(m_Status);
+
+  m_Tabs = new QTabWidget(this);
+  m_Tabs->setObjectName(QStringLiteral("taTabs"));
+  layout->addWidget(m_Tabs, 1);
+  auto page = [&](QString title) {
+    QWidget *w = new QWidget();
+    m_Tabs->addTab(w, title);
+    auto box = new QVBoxLayout(w);
+    box->setContentsMargins(6, 6, 6, 6);
+    box->setSpacing(6);
+    return box;
+  };
+  auto summary = page(tr("Overview"));
+  auto scroll = new QScrollArea();
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+  summary->addWidget(scroll);
+  QWidget *content = new QWidget();
+  scroll->setWidget(content);
+  auto body = new QVBoxLayout(content);
+  body->setContentsMargins(0, 0, 0, 0);
+  h = line(body);
+  const QStringList titles = {tr("Instructions"), tr("Samples"), tr("Control flow")};
+  for(int i = 0; i < 3; ++i)
+  {
+    auto tile = m_Totals[i] = label(QStringLiteral("taTotal%1").arg(i));
+    tile->setFont(bold);
+    tile->setAlignment(Qt::AlignCenter);
+    tile->setBackgroundRole(QPalette::AlternateBase);
+    tile->setAutoFillBackground(true);
+    tile->setMargin(5);
+    tile->setToolTip(titles[i]);
+    tile->setText(titles[i] + QStringLiteral("\n—"));
+    h->addWidget(tile, 1);
+  }
+  m_Hint = label(QStringLiteral("taBottleneck"));
+  m_Hint->setFont(bold);
+  body->addWidget(m_Hint);
+  m_Registers = label(QStringLiteral("taRegisters"));
+  body->addWidget(m_Registers);
+  m_Pipelines = new QTableWidget(4, 3);
+  setupTable(m_Pipelines);
+  m_Pipelines->setObjectName(QStringLiteral("taCycles"));
+  m_Pipelines->setFrameShape(QFrame::NoFrame);
+  m_Pipelines->horizontalHeader()->hide();
+  m_Pipelines->setShowGrid(false);
+  m_Pipelines->setSelectionMode(QAbstractItemView::NoSelection);
+  m_Pipelines->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  m_Pipelines->setItemDelegateForColumn(1, new CycleBar(m_Pipelines));
+  m_Pipelines->setFixedHeight(4 * (fontMetrics().height() + 10) + 2);
+  m_Pipelines->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 10);
+  m_Pipelines->hide();
+  body->addWidget(m_Pipelines);
+  m_Scope = label(QStringLiteral("taScope"));
+  body->addWidget(m_Scope);
+  body->addStretch();
+  auto hot = page(tr("Hotspots"));
+  h = line(hot);
+  m_Group = new QComboBox();
+  m_Group->setObjectName(QStringLiteral("taGroup"));
+  m_Group->addItems({tr("Single lines"), tr("Functions"), tr("Basic blocks")});
+  h->addWidget(m_Group);
+  auto first = new QPushButton(tr("Hottest"));
+  first->setObjectName(QStringLiteral("taJump"));
+  h->addWidget(first);
+  h->addStretch();
+  m_Ranking = new QTableWidget(0, 3);
+  setupTable(m_Ranking);
+  m_Ranking->setObjectName(QStringLiteral("taRanking"));
+  m_Ranking->setItemDelegateForColumn(2, new ShareDelegate(m_Ranking));
+  m_Ranking->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  m_Ranking->setToolTip(tr("Double-click to jump. Compiled functions include inlined code."));
+  hot->addWidget(m_Ranking, 1);
+  auto comparePage = page(tr("Compare"));
+  m_DrawInfo = label(QStringLiteral("taDrawInfo"));
+  comparePage->addWidget(m_DrawInfo);
+  showDrawBaseline();
+  h = line(comparePage);
+  m_DrawA = new QPushButton(tr("Save draw A"));
+  m_DrawA->setObjectName(QStringLiteral("taDrawA"));
+  m_DrawA->setToolTip(tr("Replace the saved RDC baseline with this draw and its bound stages. Ctrl+T first to include replay timing."));
+  m_DrawB = new QPushButton(tr("Compare draw B"));
+  m_DrawB->setObjectName(QStringLiteral("taDrawB"));
+  m_DrawB->setToolTip(tr("Compare this draw with A, even after opening another capture. Check the pass and geometry."));
+  h->addWidget(m_DrawA);
+  h->addWidget(m_DrawB);
+  connect(m_DrawA, &QPushButton::clicked, this, [this]() { drawCompare(true); });
+  connect(m_DrawB, &QPushButton::clicked, this, [this]() { drawCompare(false); });
+  connect(m_Tabs, &QTabWidget::currentChanged, this, [this](int i) {
+    if(i == 2)
+      showDrawBaseline();
+  });
+  m_UnityCompare = new QPushButton(tr("Unity comparison…"));
+  m_UnityCompare->setObjectName(QStringLiteral("taCompareUnity"));
+  comparePage->addWidget(m_UnityCompare);
+  connect(m_UnityCompare, &QPushButton::clicked, this, [this]() {
+    if(m_Bound && !m_Closing)
+      emit unityCompareRequested(QString());
+  });
+  h = line(comparePage);
+  m_Pin = new QPushButton(tr("Set baseline"));
+  m_Pin->setObjectName(QStringLiteral("taPin"));
+  m_Pin->setToolTip(tr("Keep this shader as the baseline for other shader tabs in this session."));
+  m_UsePin = new QPushButton(tr("Compare tabs"));
+  m_UsePin->setObjectName(QStringLiteral("taCompare"));
+  m_Open = new QPushButton(tr("Open revision"));
+  m_Open->setObjectName(QStringLiteral("taFile"));
+  m_Open->setToolTip(tr("Open edited Unity source, standalone GLSL or SPIR-V."));
+  for(auto b : {m_Pin, m_UsePin, m_Open})
+  {
+    b->setEnabled(false);
+    h->addWidget(b);
+  }
+  m_Comparison = label(QStringLiteral("taComparison"));
+  m_Tabs->widget(2)->setAcceptDrops(true);
+  m_Tabs->widget(2)->installEventFilter(this);
+  m_Comparison->setText(
+      tr("Drop a Unity source file to compare project versions, or GLSL / SPIR-V to compare with the capture."));
+  comparePage->addWidget(m_Comparison);
+  m_Delta = new QTableWidget(0, 4);
+  setupTable(m_Delta);
+  m_Delta->setObjectName(QStringLiteral("taDelta"));
+  m_Delta->setHorizontalHeaderLabels({tr("Metric"), tr("Before"), tr("After"), tr("Change")});
+  m_Delta->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  comparePage->addWidget(m_Delta, 1);
+
+  auto details = page(tr("Details"));
+  h = line(details);
   m_Mali = new QComboBox(this);
   m_AMD = new QComboBox(this);
   m_Mali->setToolTip(tr("Target Mali GPU for static estimates"));
   m_AMD->setToolTip(tr("Target AMD GPU for Vulkan ISA"));
   m_AMD->setVisible(ctx.APIProps().pipelineType == GraphicsAPI::Vulkan);
-  m_Run = new QPushButton(tr("Analyze"), this);
-  m_ScanFrame = new QPushButton(tr("Scan frame"), this);
-  controls->addWidget(m_Mali, 1);
-  controls->addWidget(m_AMD, 1);
-  controls->addWidget(m_Run);
-
-  layout->addLayout(controls);
-  QHBoxLayout *frameControls = new QHBoxLayout();
-  m_Scope = new QPushButton(tr("Current event"), this);
-  m_Scope->setEnabled(false);
-  m_Filter = new QLineEdit(this);
-  m_Filter->setPlaceholderText(tr("Filter shader, stage or entry"));
-  frameControls->addWidget(m_Scope);
-  frameControls->addWidget(m_Filter, 1);
-  frameControls->addWidget(m_ScanFrame);
-  layout->addLayout(frameControls);
-  m_ScanStatus = new QLabel(this);
-  m_ScanStatus->setTextFormat(Qt::PlainText);
-  m_ScanStatus->setWordWrap(true);
-  layout->addWidget(m_ScanStatus);
-  QSplitter *panes = new QSplitter(Qt::Vertical, this);
-  m_Overview = new QTableWidget(0, 8, panes);
-  m_Overview->setHorizontalHeaderLabels({tr("Shader"), tr("Stage"), tr("Linked GPU %"),
-                                         tr("Linked ms"), tr("Calls"), tr("Instructions"),
-                                         tr("Static share %"), tr("Entry")});
-  setupTable(m_Overview);
-  m_Overview->setMinimumHeight(85);
-  m_Overview->horizontalHeader()->setSectionsMovable(true);
-  m_Overview->setToolTip(tr(
-      "Double-click to open a shader at its first event. Linked GPU times cover entire actions and "
-      "overlap across stages. Static shares count SPIR-V function bodies once per binding."));
-  m_Overview->horizontalHeader()->setSortIndicator(2, Qt::DescendingOrder);
-  m_Overview->setItemDelegateForColumn(2, new ShareDelegate(m_Overview));
-  m_Overview->setItemDelegateForColumn(6, new ShareDelegate(m_Overview));
-  connect(m_Overview, &QTableWidget::cellDoubleClicked, this,
-          [this](int row, int) { openBinding(row); });
-  connect(m_Filter, &QLineEdit::textChanged, this, [this]() { filterOverview(); });
-  connect(m_Scope, &QPushButton::clicked, this, [this]() {
-    m_ShowFrame = !m_ShowFrame;
-    refreshOverview();
-  });
-  for(ScintillaEdit *editor : editors)
-  {
-    m_Editors.push_back(QPointer<ScintillaEdit>(editor));
-    if(editor)
-      connect(editor, &ScintillaEdit::marginClicked, this,
-              [this, editor](int position, int, int margin) {
-                if(margin != 3 || !m_Lines)
-                  return;
-                const int line = int(editor->lineFromPosition(position)) + 1;
-                for(int row = 0; row < m_Lines->rowCount(); ++row)
-                {
-                  if(m_Lines->item(row, 1)->data(Qt::UserRole).toInt() == line &&
-                     sourceEditor(m_Lines->item(row, 0)->data(Qt::UserRole).toString()) == editor)
-                  {
-                    showLineDetails(row, false);
-                    break;
-                  }
-                }
-              });
-  }
-  QWidget *details = new QWidget(panes);
-  QVBoxLayout *detailLayout = new QVBoxLayout(details);
-  detailLayout->setContentsMargins(0, 0, 0, 0);
-  m_Status = new QLabel(details);
-  m_Status->setWordWrap(true);
-  m_Status->setTextFormat(Qt::PlainText);
-  detailLayout->addWidget(m_Status);
-  m_Results = new QTreeWidget(this);
+  h->addWidget(m_Mali, 1);
+  h->addWidget(m_AMD, 1);
+  m_Results = new QTreeWidget();
   m_Results->setHeaderLabels({tr("Metric"), tr("Value")});
-  m_Results->setColumnWidth(0, 149);
+  m_Results->setColumnWidth(0, 158);
   m_Results->setIndentation(12);
   m_Results->setAlternatingRowColors(true);
   m_Results->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  detailLayout->addWidget(m_Results, 1);
-  panes->setChildrenCollapsible(false);
-  panes->setSizes({170, 430});
-  layout->addWidget(panes, 1);
+  details->addWidget(m_Results, 1);
+
+  m_Explorer = new QPushButton(tr("Source && instructions"), this);
+  m_Explorer->setObjectName(QStringLiteral("taExplorer"));
+  m_Explorer->setEnabled(false);
+  layout->addWidget(m_Explorer);
+  layout->addWidget(ShaderSourceExplorer::controls(this, ctx, [this]() {
+    QJsonObject job;
+    if(!m_Bound || m_Closing || m_Worker || !m_ReportCapture || m_Result.isEmpty())
+      return job;
+    const auto capture = m_ReportCapture();
+    if(capture.isEmpty())
+      return job;
+    job[QStringLiteral("capture")] = capture;
+    job[QStringLiteral("shaderName")] = m_Title->text();
+    if(m_LastEditor && m_FirstLine > 0)
+    {
+      QString file = static_cast<QWidget *>(m_LastEditor.data())->property("filename").toString();
+      if(m_Shader->encoding == ShaderEncoding::GLSL)
+        file = QStringLiteral("input.") + stageKey(m_Shader->stage);
+      job[QStringLiteral("selection")] = QJsonObject{{QStringLiteral("file"), file},
+                                                     {QStringLiteral("first"), m_FirstLine},
+                                                     {QStringLiteral("last"), m_LastLine}};
+    }
+    return job;
+  }));
+  connect(m_Explorer, &QPushButton::clicked, this, [this]() {
+    m_Popup->hide();
+    if(m_Bound && !m_Closing)
+      emit explorerRequested();
+  });
+  connect(m_Tabs, &QTabWidget::currentChanged, m_Popup, &QWidget::hide);
+  connect(qApp, &QGuiApplication::applicationStateChanged, m_Popup, &QWidget::hide);
+  h = line(layout);
+  h->addWidget(new QLabel(tr("Source margin")));
+  m_Mode = new QComboBox();
+  m_Mode->setObjectName(QStringLiteral("taMode"));
+  m_Mode->addItems({tr("Count + share"), tr("Count only"), tr("Share only"), tr("Off")});
+  h->addWidget(m_Mode, 1);
+  m_Focus = label(QStringLiteral("taSelection"));
+  m_Focus->setMaximumHeight(fontMetrics().height() * 4 + 8);
+  layout->addWidget(m_Focus);
+  m_Focus->setText(tr("Hover over a count or select source lines to inspect them."));
+  m_AnalyzeTimer = new QTimer(this);
+  m_AnalyzeTimer->setSingleShot(true);
+  connect(m_AnalyzeTimer, &QTimer::timeout, this, [this]() { analyze(false); });
   connect(m_Run, &QPushButton::clicked, this, [this]() { analyze(true); });
-  connect(m_ScanFrame, &QPushButton::clicked, this, [this]() { scanFrame(); });
-  for(QComboBox *target : {m_Mali, m_AMD})
-    connect(target, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
-            [this](int) { analyze(false); });
-  if(m_Ctx.HasEventBrowser())
+  for(auto *target : {m_Mali, m_AMD})
+    connect(target, qOverload<int>(&QComboBox::activated), this, [this, target](int) {
+      (target == m_Mali ? m_MaliTarget : m_AMDTarget) = target->currentText();
+      analyze(false);
+    });
+  connect(m_Mode, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this](int) { refreshMargins(); });
+  connect(m_Group, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this](int) { showRanking(); });
+  connect(m_Ranking, &QTableWidget::cellClicked, this, [this](int r, int) { showHotspot(r, false); });
+  connect(m_Ranking, &QTableWidget::cellDoubleClicked, this,
+          [this](int r, int) { showHotspot(r, true); });
+  connect(first, &QPushButton::clicked, this, [this]() {
+    m_Ranking->sortItems(1, Qt::DescendingOrder);
+    if(m_Ranking->rowCount() > 0)
+    {
+      m_Ranking->selectRow(0);
+      m_Ranking->scrollToTop();
+      showHotspot(0, true);
+    }
+  });
+  connect(m_Pin, &QPushButton::clicked, this, [this]() {
+    baseline = {
+        m_Result, m_Title->text(), stageKey(m_Shader->stage),
+        m_Result.value(QStringLiteral("ops")).toObject().value(QStringLiteral("source")).toString(),
+        QString(m_Shader->entryPoint)};
+    m_Comparison->setText(
+        tr("Baseline saved for this session. Open the other shader and compare tabs."));
+    m_Delta->setRowCount(0);
+  });
+  connect(m_UsePin, &QPushButton::clicked, this, [this]() { comparePinned(); });
+  connect(m_Open, &QPushButton::clicked, this, [this]() {
+    const quint64 generation = m_Generation;
+    QPointer<ShaderPerformance> self(this);
+    const bool glsl = m_Shader->encoding == ShaderEncoding::GLSL;
+    const QString file = RDDialog::getOpenFileName(
+        this, tr("Open modified shader"), QString(),
+        (glsl ? tr("Standalone GLSL (*.%1 *.glsl)").arg(stageKey(m_Shader->stage))
+              : tr("SPIR-V (*.spv)")) +
+            QStringLiteral(";;") + tr("Unity source (*.shader *.hlsl *.cginc *.compute)"));
+    if(self && self->m_Generation == generation && !file.isEmpty())
+    {
+      if(ShaderSourceExplorer::isUnitySource(file))
+        emit unityCompareRequested(file);
+      else
+        analyze(true, file);
+    }
+  });
+  connect(m_Stage, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
+    if(!m_Bound || m_Closing || !m_Ctx.IsCaptureLoaded() || idx < 0 || idx >= m_Stage->count())
+      return;
+    const ShaderStage stage = ShaderStage(m_Stage->itemData(idx).toInt());
+    m_Stage->setCurrentIndex(0);
+    if(stage == m_Shader->stage)
+      return;
+    if(m_Ctx.CurPipelineState().GetShaderReflection(stage))
+      emit stageRequested(int(stage));
+  });
+  bindShader(shader, editors);
+}
+
+ShaderPerformance::~ShaderPerformance()
+{
+  cancelScan();
+}
+
+void ShaderPerformance::cancelScan()
+{
+  m_Closing = true;
+  if(m_DrawWorker)
+    m_DrawWorker->kill();
+  stopAnalysis();
+}
+
+void ShaderPerformance::stopAnalysis()
+{
+  // Invalidate callbacks before kill(), including errors delivered synchronously by Qt.
+  ++m_Generation;
+  m_AnalyzeTimer->stop();
+  m_Popup->hide();
+  QPointer<QProcess> worker = m_Worker;
+  m_Worker.clear();
+  if(worker && worker->state() != QProcess::NotRunning)
+    worker->kill();
+}
+
+void ShaderPerformance::clearBinding()
+{
+  m_Bound = false;
+  if(m_DrawWorker)
   {
-    EventBrowser *events = qobject_cast<EventBrowser *>(m_Ctx.GetEventBrowser()->Widget());
-    if(events)
-      connect(events, &EventBrowser::gpuTimingsChanged, this, [this]() {
-        updateTiming();
-        if(m_ShowFrame && m_Ctx.IsCaptureLoaded())
-          refreshOverview();
-      });
+    auto p = m_DrawWorker.data();
+    m_DrawWorker.clear();
+    p->kill();
   }
+  m_DrawA->setText(tr("Save draw A"));
+  m_DrawA->setEnabled(false);
+  m_DrawB->setEnabled(false);
+  stopAnalysis();
+  for(const QPointer<ScintillaEdit> &editor : m_Editors)
+  {
+    if(!editor)
+      continue;
+    editor->viewport()->removeEventFilter(this);
+    QObject::disconnect(editor.data(), NULL, this, NULL);
+    QObject::disconnect(editor.data(), NULL, m_Popup, NULL);
+    editor->marginTextClearAll();
+    editor->setMarginWidthN(3, 0);
+    editor->setMarginSensitiveN(3, false);
+  }
+  m_Editors.clear();
+  m_LastEditor.clear();
+  m_HoverArea = QRect();
+  m_FirstLine = m_LastLine = -1;
+  m_ByLine.clear();
+  m_Spans.clear();
+  m_LineMax = 0;
+  m_Total = -1;
+  m_Result = QJsonObject();
+  m_Results->clear();
+  m_Delta->setRowCount(0);
+  m_Ranking->setRowCount(0);
+  m_Pipelines->clearContents();
+  m_Pipelines->hide();
+  for(QLabel *tile : m_Totals)
+    tile->setText(tile->toolTip() + QStringLiteral("\n—"));
+  for(QLabel *label : {m_Title, m_Status, m_Hint, m_Registers, m_Scope, m_Focus, m_Comparison})
+  {
+    label->clear();
+    label->setToolTip(QString());
+  }
+  for(QComboBox *combo : {m_Stage, m_Mali, m_AMD})
+  {
+    combo->clear();
+    combo->setEnabled(false);
+  }
+  m_Mode->setEnabled(false);
+  for(QPushButton *button : {m_Run, m_Pin, m_Open, m_UsePin, m_Explorer, m_UnityCompare})
+    button->setEnabled(false);
+}
+
+void ShaderPerformance::bindShader(std::shared_ptr<const ShaderReflection> shader,
+                                   const QList<ScintillaEdit *> &editors)
+{
+  if(m_Closing)
+    return;
+  clearBinding();
+  if(!shader || !m_Ctx.IsCaptureLoaded())
+    return;
+  m_Shader = shader;
+  m_Bound = true;
+  const ResourceDescription *resource = m_Ctx.GetResource(m_Shader->resourceId);
+  QString name = resource ? ShaderFilterName(m_Ctx, *resource) : QString();
+  if(name.isEmpty())
+    name = m_Ctx.GetResourceName(m_Shader->resourceId);
+  m_Title->setText(ShortShaderName(name));
+  m_Title->setToolTip(name + QLatin1Char('\n') + QString(m_Shader->entryPoint));
+  m_AMD->setVisible(m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan);
+  m_Explorer->setEnabled(true);
+  m_UnityCompare->setEnabled(true);
+  m_Run->setEnabled(true);
+  m_Status->setText(tr("Analyzing shader…"));
   updateTiming();
-  QTimer::singleShot(0, this, [this]() { analyze(false); });
+
+  const quint64 generation = m_Generation;
+  for(ScintillaEdit *editor : editors)
+  {
+    m_Editors << QPointer<ScintillaEdit>(editor);
+    if(!editor)
+      continue;
+    editor->viewport()->installEventFilter(this);
+    connect(editor, &ScintillaEdit::horizontalScrolled, m_Popup, &QWidget::hide);
+    connect(editor, &ScintillaEdit::verticalScrolled, m_Popup, &QWidget::hide);
+    connect(editor, &ScintillaEdit::keyPressed, m_Popup, &QWidget::hide);
+    connect(editor, &ScintillaEdit::marginClicked, this,
+            [this, editor, generation](int pos, int mods, int margin) {
+              if(m_Generation != generation || margin != 3 || !m_ByLine.contains(editor))
+                return;
+              const int y = int(editor->lineFromPosition(pos));
+              editor->setSelection(editor->lineEndPosition(y), editor->positionFromLine(y));
+              m_LastEditor.clear();
+              selectSource(editor, (mods & SCMOD_SHIFT) != 0);
+            });
+    connect(editor, &ScintillaEdit::updateUi, this, [this, editor, generation]() {
+      if(m_Generation == generation && editor->hasFocus() && m_ByLine.contains(editor))
+        selectSource(editor);
+    });
+  }
+  // Dragging through the event list should not launch a process for every transient draw.
+  m_AnalyzeTimer->start(100);
 }
 
 void ShaderPerformance::updateTiming()
 {
-  if(!m_Ctx.IsCaptureLoaded())
+  // The pane follows only the shader itself. No event scanning or timing requests.
+  if(m_Closing || !m_Bound || !m_Ctx.IsCaptureLoaded())
     return;
-  if(!m_ShowFrame)
-    refreshOverview();
-  const ActionDescription *action = m_Ctx.CurAction();
   const PipeState &pipe = m_Ctx.CurPipelineState();
-  const ActionFlags mask = m_Shader->stage == ShaderStage::Compute
-                               ? ActionFlags::Dispatch
-                               : ActionFlags::Drawcall | ActionFlags::MeshDispatch;
-  if(!action || !(action->flags & mask) || action->eventId != m_Ctx.CurEvent() ||
-     m_Shader->resourceId == ResourceId() || pipe.GetShader(m_Shader->stage) != m_Shader->resourceId ||
-     (m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan &&
-      pipe.GetShaderEntryPoint(m_Shader->stage) != m_Shader->entryPoint))
-  {
-    m_Event->setText(tr("No matching draw or dispatch selected"));
-    return;
-  }
-
-  EventBrowser *events = m_Ctx.HasEventBrowser()
-                             ? qobject_cast<EventBrowser *>(m_Ctx.GetEventBrowser()->Widget())
-                             : NULL;
-  const uint32_t eid = action->eventId;
-  const double ms = events ? events->EventMilliseconds(eid) : -1.0;
-  const double percent = events ? events->EventPercent(eid) : -1.0;
-  if(ms < 0.0)
-    m_Event->setText(tr("EID %1 · Use Ctrl+T in the Event Browser for GPU timing.").arg(eid));
-  else
-    m_Event->setText(
-        events->TimingDevice() + QLatin1Char('\n') +
-        tr("EID %1 · Entire action %2 ms · %3%")
-            .arg(eid)
-            .arg(ms, 0, 'f', 6)
-            .arg(percent >= 0 ? QString::number(percent, 'f', 2) : QString(QChar(0x2014))));
+  m_Stage->clear();
+  auto add = [&](ShaderStage s) {
+    QString title = pipe.Abbrev(s);
+    if(s == ShaderStage::Vertex)
+      title = tr("Vertex VS");
+    if(s == ShaderStage::Pixel)
+      title = tr("Fragment FS");
+    if(s == ShaderStage::Compute)
+      title = tr("Compute CS");
+    m_Stage->addItem(title, int(s));
+  };
+  add(m_Shader->stage);
+  const ShaderReflection *active = pipe.GetShaderReflection(m_Shader->stage);
+  if(active && active->resourceId == m_Shader->resourceId && m_Shader->stage != ShaderStage::Compute)
+    for(auto stage : {ShaderStage::Vertex, ShaderStage::Hull, ShaderStage::Domain,
+                      ShaderStage::Geometry, ShaderStage::Pixel})
+      if(stage != m_Shader->stage && pipe.GetShaderReflection(stage))
+        add(stage);
+  m_Stage->setEnabled(m_Stage->count() > 1);
 }
 
-void ShaderPerformance::analyze(bool refresh)
+void ShaderPerformance::analyze(bool refresh, const QString &candidate)
 {
-  if(!m_Run->isEnabled())
+  if(m_Closing || !m_Bound || !m_Ctx.IsCaptureLoaded() || !m_Run->isEnabled())
     return;
+  m_AnalyzeTimer->stop();
   m_Status->setToolTip(QString());
   const QString stage = stageKey(m_Shader->stage);
   const bool vulkan = m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan;
@@ -362,23 +719,53 @@ void ShaderPerformance::analyze(bool refresh)
     m_Status->setText(tr("BreadFrames.exe is missing from the application folder."));
     return;
   }
-  const QByteArray bytes = QByteArray::fromRawData(
+  QByteArray bytes = QByteArray::fromRawData(
       reinterpret_cast<const char *>(m_Shader->rawBytes.data()), int(m_Shader->rawBytes.size()));
+  if(!candidate.isEmpty())
+  {
+    m_Delta->setRowCount(0);
+    m_Comparison->setText(tr("Analyzing shader…"));
+    QFile f(candidate);
+    if(!f.open(QIODevice::ReadOnly) || f.size() <= 0 || f.size() > 16 * 1024 * 1024 ||
+       (bytes = f.read(16 * 1024 * 1024)).size() != f.size())
+    {
+      m_Comparison->setText(tr("Use a readable, non-empty shader file up to 16 MiB."));
+      return;
+    }
+  }
   const QString digest =
       QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
   QJsonObject request;
   request[QLatin1String("stage")] = stage;
   request[QLatin1String("entry")] = QString(m_Shader->entryPoint);
+  request[QLatin1String("detail")] = candidate.isEmpty();
   request[QLatin1String("encoding")] = glsl ? QLatin1String("GLSL") : QLatin1String("SPIRV");
   request[QLatin1String("api")] = vulkan ? QLatin1String("Vulkan") : QLatin1String("OpenGL");
-  if(!m_Mali->currentText().isEmpty())
-    request[QLatin1String("maliCore")] = m_Mali->currentText();
-  if(vulkan && !m_AMD->currentText().isEmpty())
-    request[QLatin1String("amdAsic")] = m_AMD->currentText();
+  if(vulkan && candidate.isEmpty())
+  {
+    QJsonArray embedded;
+    for(const ShaderSourceFile &file : m_Shader->debugInfo.files)
+      if(!file.contents.empty() && !file.filename.empty())
+        embedded.append(QJsonObject{{QStringLiteral("file"), QString(file.filename)},
+                                    {QStringLiteral("text"), QString(file.contents)}});
+    if(!embedded.isEmpty())
+      request[QStringLiteral("embedded")] = embedded;
+  }
+  if(!m_MaliTarget.isEmpty())
+    request[QLatin1String("maliCore")] = m_MaliTarget;
+  if(vulkan && !m_AMDTarget.isEmpty())
+    request[QLatin1String("amdAsic")] = m_AMDTarget;
 
-  // Cache static results only. Action times belong to the current EventBrowser capture.
-  static QCache<QByteArray, QJsonObject> cache(48);
-  QByteArray cacheKey = digest.toLatin1() + QJsonDocument(request).toJson(QJsonDocument::Compact);
+  // Only immutable shader analysis is cached. Never replace source margins with a revision.
+  // The detailed result includes a variable-length instruction listing. Use serialized
+  // bytes as an estimate rather than retaining a fixed number of potentially large shaders.
+  static QCache<QByteArray, QJsonObject> cache(32 * 1024 * 1024);
+  // Embedded sources also affect the function ranges. Include them in the key but do not
+  // retain another copy of source text in the cache index.
+  QByteArray cacheKey =
+      digest.toLatin1() +
+      QCryptographicHash::hash(QJsonDocument(request).toJson(QJsonDocument::Compact),
+                               QCryptographicHash::Sha256);
   for(const char *file : {"frame_analysis/malioc.json", "frame_analysis/rga.json"})
   {
     QFile config(app.filePath(QLatin1String(file)));
@@ -403,35 +790,55 @@ void ShaderPerformance::analyze(bool refresh)
   }
 
   m_Run->setEnabled(false);
+  for(auto b : {m_Pin, m_UsePin, m_Open})
+    b->setEnabled(false);
   m_Mali->setEnabled(false);
   m_AMD->setEnabled(false);
   m_Status->setText(tr("Analyzing shader…"));
   // Keep the scratch files alive until the worker exits, even if its shader tab closes.
   QProcess *process = new QProcess(QCoreApplication::instance());
+  m_Worker = process;
+  process->setStandardInputFile(QProcess::nullDevice());
   process->setWorkingDirectory(app.absolutePath());
-  QPointer<ShaderPerformance> self(this);
-  connect(process, &QProcess::errorOccurred, process, [process, self](QProcess::ProcessError error) {
-    if(error == QProcess::FailedToStart)
-    {
-      if(self)
-      {
-        self->m_Status->setText(process->errorString());
-        self->m_Mali->setEnabled(self->m_Mali->count() > 0);
-        self->m_AMD->setEnabled(self->m_AMD->count() > 0);
-        self->m_Run->setEnabled(true);
-      }
-      process->deleteLater();
-    }
+  QTimer::singleShot(150000, process, [process]() {
+    if(process->state() != QProcess::NotRunning)
+      process->kill();
   });
+  QPointer<ShaderPerformance> self(this);
+  const quint64 generation = m_Generation;
+  connect(process, &QProcess::errorOccurred, process,
+          [process, self, candidate, generation](QProcess::ProcessError error) {
+            if(error == QProcess::FailedToStart)
+            {
+              if(self && self->m_Generation == generation && self->m_Worker == process)
+              {
+                self->m_Worker.clear();
+                self->m_Status->setText(process->errorString());
+                if(!candidate.isEmpty())
+                  self->m_Comparison->setText(process->errorString());
+                for(auto b : {self->m_Pin, self->m_UsePin, self->m_Open})
+                  b->setEnabled(self->m_Total >= 0);
+                self->m_Mali->setEnabled(self->m_Mali->count() > 0);
+                self->m_AMD->setEnabled(self->m_AMD->count() > 0);
+                self->m_Run->setEnabled(true);
+              }
+              process->deleteLater();
+            }
+          });
   connect(
       process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-      process, [self, process, temp, digest, cacheKey, vulkan](int code, QProcess::ExitStatus status) {
+      process,
+      [self, process, temp, digest, cacheKey, vulkan, candidate, generation](
+          int code, QProcess::ExitStatus status) {
         process->deleteLater();
-        if(!self)
+        if(!self || self->m_Closing || self->m_Generation != generation || self->m_Worker != process)
           return;
+        self->m_Worker.clear();
+        for(auto b : {self->m_Pin, self->m_UsePin, self->m_Open})
+          b->setEnabled(self->m_Total >= 0);
         self->m_Run->setEnabled(true);
-        self->m_Mali->setEnabled(true);
-        self->m_AMD->setEnabled(true);
+        self->m_Mali->setEnabled(self->m_Mali->count() > 0);
+        self->m_AMD->setEnabled(self->m_AMD->count() > 0);
         QFile file(temp->filePath(QLatin1String("result.json")));
         QJsonObject result;
         if(file.open(QIODevice::ReadOnly))
@@ -441,6 +848,8 @@ void ShaderPerformance::analyze(bool refresh)
         {
           self->m_Status->setText(
               tr("Shader analysis failed. Retry or check the compiler settings."));
+          if(!candidate.isEmpty())
+            self->m_Comparison->setText(self->m_Status->text());
           self->m_Status->setToolTip(result.value(QLatin1String("error")).toString());
           return;
         }
@@ -448,10 +857,19 @@ void ShaderPerformance::analyze(bool refresh)
           return result.value(QLatin1String(tool)).toObject().value(QLatin1String("status")).toString() ==
                  QLatin1String("ok");
         };
-        if(succeeded("mali") && (!vulkan || succeeded("rga")) &&
+        if(candidate.isEmpty() && file.size() > 0 && file.size() <= cache.maxCost() &&
+           succeeded("mali") && (!vulkan || succeeded("rga")) &&
            result.value(QLatin1String("ops")).toObject().contains(QLatin1String("moduleOps")))
-          cache.insert(cacheKey, new QJsonObject(result));
-        self->display(result);
+          cache.insert(cacheKey, new QJsonObject(result), int(file.size()));
+        if(candidate.isEmpty())
+          self->display(result);
+        else
+        {
+          self->m_Status->setText(tr("Static analysis · %1").arg(self->m_Mali->currentText()));
+          self->compare(
+              self->m_Result, result,
+              self->m_Title->text() + QStringLiteral(" → ") + QFileInfo(candidate).fileName());
+        }
       });
   process->start(worker, {QLatin1String("--shader-profile"), job});
 }
@@ -463,7 +881,7 @@ QTreeWidgetItem *ShaderPerformance::section(const QString &name)
   QFont font = item->font(0);
   font.setBold(true);
   item->setFont(0, font);
-  item->setExpanded(true);
+  item->setExpanded(false);
   item->setToolTip(0, name);
   return item;
 }
@@ -674,107 +1092,815 @@ void ShaderPerformance::showInstructionCategories(const QJsonObject &ops)
 
 void ShaderPerformance::showSourceLines(const QJsonObject &ops)
 {
-  for(const QPointer<ScintillaEdit> &editor : m_Editors)
+  m_ByLine.clear();
+  m_Spans.clear();
+  m_LineMax = 0;
+  m_Total = ops.value(QStringLiteral("functionOps")).toInt(-1);
+  int mapped = 0;
+  for(const QJsonValue &v : ops.value(QStringLiteral("instructionLines")).toArray())
   {
-    if(editor)
+    auto item = v.toObject();
+    m_LineMax = qMax(m_LineMax, item.value(QStringLiteral("count")).toInt());
+    auto *ed = sourceEditor(item.value(QStringLiteral("file")).toString());
+    const int line = item.value(QStringLiteral("line")).toInt();
+    if(!ed || line < 1 || line > ed->lineCount())
+      continue;
+    auto &dst = m_ByLine[ed][line];
+    if(dst.isEmpty())
+      dst = item;
+    else
     {
-      editor->marginTextClearAll();
-      editor->setMarginWidthN(3, 0);
+      auto a = dst.value(QStringLiteral("categories")).toObject();
+      const auto b = item.value(QStringLiteral("categories")).toObject();
+      for(auto it = b.begin(); it != b.end(); ++it)
+        a[it.key()] = a.value(it.key()).toInt() + it.value().toInt();
+      dst[QStringLiteral("categories")] = a;
+      dst[QStringLiteral("count")] =
+          dst.value(QStringLiteral("count")).toInt() + item.value(QStringLiteral("count")).toInt();
+    }
+    mapped += item.value(QStringLiteral("count")).toInt();
+  }
+  for(const QJsonValue &v : m_Result.value(QStringLiteral("spans")).toArray())
+  {
+    const QJsonObject span = v.toObject();
+    ScintillaEdit *editor = sourceEditor(span.value(QStringLiteral("file")).toString());
+    const int first = span.value(QStringLiteral("line")).toInt();
+    const int last = span.value(QStringLiteral("last")).toInt();
+    if(!editor || !m_ByLine.contains(editor) || first < 1 || last < first ||
+       last > editor->lineCount() || span.value(QStringLiteral("count")).toInt() <= 0)
+      continue;
+    m_Spans[editor].insert(first, span);
+  }
+  m_Mode->setEnabled(mapped > 0);
+  m_Mode->setToolTip(
+      tr("Bold rows show function totals. Shift-click a total to inspect only the declaration. "
+         "Other rows and multi-line selections count mapped lines once. Shares use all function "
+         "bodies."));
+  m_Scope->setText(
+      mapped ? tr("Source mapping: %1 / %2 instructions. Percentages use all function bodies.")
+                   .arg(mapped)
+                   .arg(m_Total)
+             : tr("No matching source lines. Use the compiled function list if available."));
+  if(!mapped && !ops.value(QStringLiteral("instructionFunctions")).toArray().isEmpty())
+    m_Group->setCurrentIndex(1);
+  refreshMargins();
+  showRanking();
+}
+
+void ShaderPerformance::refreshMargins()
+{
+  m_Popup->hide();
+  const int mode = m_Mode->currentIndex();
+  for(auto edit : m_Editors)
+  {
+    if(!edit)
+      continue;
+    edit->marginTextClearAll();
+    edit->setMarginWidthN(3, 0);
+    const auto it = m_ByLine.constFind(edit.data());
+    if(mode == 3 || it == m_ByLine.constEnd() || m_Total <= 0)
+      continue;
+    edit->setMarginTypeN(3, SC_MARGIN_RTEXT);
+    edit->setMarginMaskN(3, 0);
+    edit->setMarginSensitiveN(3, true);
+    const QColor bg = edit->palette().color(QPalette::Base),
+                 fg = edit->palette().color(QPalette::Text);
+    // Mirror the source explorer's heat scale within Scintilla's one-byte style budget.
+    const int shades = 32;
+    const int firstStyle = 192;
+    for(int k = 0; k < shades * 2; k++)
+    {
+      const double weight = double(k % shades) / (shades - 1);
+      const QColor tint = QColor::fromHsv(int(145 * (1.0 - weight)), 190, 205, int(32 + 78 * weight));
+      const auto blend = [&](int a, int b) { return qRound(a + (b - a) * tint.alphaF()); };
+      const QColor heat(blend(bg.red(), tint.red()), blend(bg.green(), tint.green()),
+                        blend(bg.blue(), tint.blue()));
+      const int style = firstStyle + k;
+      edit->styleSetBack(style, heat.red() | (heat.green() << 8) | (heat.blue() << 16));
+      edit->styleSetFore(style, fg.red() | (fg.green() << 8) | (fg.blue() << 16));
+      edit->styleSetFont(style, Formatter::FixedFont().family().toUtf8().constData());
+      edit->styleSetSize(style, Formatter::FixedFont().pointSize());
+      edit->styleSetBold(style, k >= shades);
+    }
+    edit->setMarginWidthN(3, edit->textWidth(firstStyle + shades,
+                                             marginText(m_Total, m_Total, mode).toUtf8().constData()) +
+                                 10);
+    const auto paint = [&](int line, const QJsonObject &row, bool group) {
+      const int n = row.value(QStringLiteral("count")).toInt();
+      if(n <= 0)
+        return;
+      const double weight =
+          group ? qMin(1.0, 4.0 * n / m_Total) : qMin(1.0, double(n) / qMax(1, m_LineMax));
+      const int style = firstStyle + (group ? shades : 0) + qRound((shades - 1) * weight);
+      edit->marginSetText(line - 1, marginText(n, m_Total, mode).toUtf8().constData());
+      edit->marginSetStyle(line - 1, style);
+    };
+    const QMap<int, QJsonObject> spans = m_Spans.value(edit.data());
+    for(auto line = it->cbegin(); line != it->cend(); ++line)
+      if(!spans.contains(line.key()))
+        paint(line.key(), line.value(), false);
+    for(auto span = spans.cbegin(); span != spans.cend(); ++span)
+      paint(span.key(), span.value(), true);
+  }
+}
+
+bool ShaderPerformance::eventFilter(QObject *watched, QEvent *event)
+{
+  if(m_Closing)
+    return QFrame::eventFilter(watched, event);
+  if(m_Popup->isVisible())
+  {
+    if(event->type() == QEvent::Leave || event->type() == QEvent::Hide ||
+       event->type() == QEvent::Wheel || event->type() == QEvent::MouseButtonPress ||
+       event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Resize ||
+       (event->type() == QEvent::MouseMove &&
+        !m_HoverArea.contains(static_cast<QMouseEvent *>(event)->pos())))
+      m_Popup->hide();
+  }
+  if((event->type() == QEvent::DragEnter || event->type() == QEvent::Drop) &&
+     watched == m_Tabs->widget(2) && m_Bound && !m_Closing)
+  {
+    auto drop = static_cast<QDropEvent *>(event);
+    const auto files = drop->mimeData()->urls();
+    if(files.size() != 1 || !files[0].isLocalFile())
+      return false;
+    const QString file = files[0].toLocalFile();
+    const auto suffix = QFileInfo(file).suffix().toLower();
+    const bool glsl = m_Shader->encoding == ShaderEncoding::GLSL;
+    const bool unity = ShaderSourceExplorer::isUnitySource(file);
+    if(!unity && (!m_Open->isEnabled() ||
+                  (glsl ? (suffix != stageKey(m_Shader->stage) && suffix != QStringLiteral("glsl"))
+                        : suffix != QStringLiteral("spv"))))
+      return false;
+    drop->setDropAction(Qt::CopyAction);
+    drop->accept();
+    if(event->type() == QEvent::Drop)
+    {
+      if(unity)
+        emit unityCompareRequested(file);
+      else
+        analyze(true, file);
+    }
+    return true;
+  }
+  if(event->type() == QEvent::ToolTip)
+  {
+    auto e = static_cast<QHelpEvent *>(event);
+    for(auto edit : m_Editors)
+    {
+      if(!edit || edit->viewport() != watched || !m_ByLine.contains(edit.data()))
+        continue;
+      int left = 0;
+      for(int i = 0; i < 3; i++)
+        left += int(edit->marginWidthN(i));
+      if(e->x() < left || e->x() >= left + edit->marginWidthN(3))
+        break;
+      const int width = int(edit->marginWidthN(3));
+      const sptr_t pos = edit->positionFromPoint(left + width + edit->marginLeft() + 3, e->y());
+      const int line = int(edit->lineFromPosition(pos));
+      const int y = int(edit->pointYFromPosition(edit->positionFromLine(line)));
+      m_HoverArea = QRect(left, y, width, int(edit->textHeight(line)));
+      const bool declarationOnly = QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+      QJsonObject v;
+      if(!declarationOnly)
+        v = m_Spans.value(edit.data()).value(line + 1);
+      if(v.isEmpty())
+        v = m_ByLine.value(edit.data()).value(line + 1);
+      if(v.isEmpty() || !m_HoverArea.contains(e->pos()))
+      {
+        m_Popup->hide();
+        return true;
+      }
+      m_Popup->showAt(e->globalPos(), sourceTitle(edit.data(), line + 1, declarationOnly),
+                      v.value(QStringLiteral("count")).toInt(), m_Total,
+                      v.value(QStringLiteral("categories")).toObject());
+      return true;
     }
   }
-  const QJsonArray lines = ops.value(QLatin1String("instructionLines")).toArray();
-  if(lines.isEmpty())
+  return QFrame::eventFilter(watched, event);
+}
+
+QString ShaderPerformance::sourceTitle(ScintillaEdit *editor, int line, bool declarationOnly) const
+{
+  const QMap<int, QJsonObject> spans = m_Spans.value(editor);
+  auto span = spans.upperBound(line);
+  if(span != spans.cbegin())
   {
-    QTreeWidgetItem *group = section(tr("Source line instructions"));
-    metric(group, tr("Unavailable"), tr("No SPIR-V source line mapping is available."));
+    --span;
+    const int last = span->value(QStringLiteral("last")).toInt();
+    const QString name = span->value(QStringLiteral("name")).toString();
+    if(!declarationOnly && line == span.key())
+      return tr("Function %1 · lines %2–%3").arg(name).arg(line).arg(last);
+    if(line <= last)
+      return tr("Line %1 · %2").arg(line).arg(name);
+  }
+  return tr("Line %1").arg(line);
+}
+
+void ShaderPerformance::selectSource(ScintillaEdit *ed, bool declarationOnly)
+{
+  const auto a = ed->selectionStart(), b = ed->selectionEnd();
+  const int first = int(ed->lineFromPosition(a)) + 1;
+  const int last = int(ed->lineFromPosition(b > a ? b - 1 : b)) + 1;
+  if(m_LastEditor == ed && first == m_FirstLine && last == m_LastLine)
     return;
+  m_LastEditor = ed;
+  m_FirstLine = first;
+  m_LastLine = last;
+  // A multi-line selection must never add a function total on top of its individual rows.
+  const QJsonObject span = first == last ? m_Spans.value(ed).value(first) : QJsonObject();
+  const QJsonObject sum =
+      !span.isEmpty() && !declarationOnly ? span : rangeStats(m_ByLine.value(ed), first, last);
+  const int n = sum.value(QStringLiteral("count")).toInt();
+  QString text;
+  if(!span.isEmpty() && declarationOnly)
+    text =
+        n > 0
+            ? tr("Declaration line %1 · %2 instructions · %3").arg(first).arg(n).arg(shareText(n, m_Total))
+            : tr("No instructions mapped to declaration line %1.").arg(first);
+  else if(n <= 0)
+    text = tr("No instructions mapped to these lines.");
+  else if(first == last)
+    text = tr("%1 · %2 instructions · %3")
+               .arg(sourceTitle(ed, first, false))
+               .arg(n)
+               .arg(shareText(n, m_Total));
+  else
+    text =
+        tr("Lines %1–%2 · %3 instructions · %4").arg(first).arg(last).arg(n).arg(shareText(n, m_Total));
+  if(n > 0)
+    text += QLatin1Char('\n') + mixText(sum.value(QStringLiteral("categories")).toObject());
+  m_Focus->setToolTip(text);
+  m_Focus->setText(text);
+}
+
+void ShaderPerformance::showRanking()
+{
+  const bool funcs = m_Group->currentIndex() == 1;
+  const bool blocks = m_Group->currentIndex() == 2;
+  const QJsonObject ops = m_Result.value(QStringLiteral("ops")).toObject();
+  const QJsonArray functions = ops.value(QStringLiteral("instructionFunctions")).toArray();
+  const QJsonArray list = funcs ? functions
+                                : ops.value(blocks ? QStringLiteral("instructionBlocks")
+                                                   : QStringLiteral("instructionLines"))
+                                      .toArray();
+  m_Ranking->setSortingEnabled(false);
+  m_Ranking->setRowCount(list.size());
+  m_Ranking->setHorizontalHeaderLabels({funcs    ? tr("Function")
+                                        : blocks ? tr("Basic block")
+                                                 : tr("Single line"),
+                                        tr("Count"), tr("Share %")});
+  for(int i = 0; i < list.size(); ++i)
+  {
+    auto obj = list.at(i).toObject();
+    const QString file = obj.value(QStringLiteral("file")).toString();
+    const int n = obj.value(QStringLiteral("count")).toInt(),
+              line = obj.value(QStringLiteral("line")).toInt();
+    QString name = obj.value(QStringLiteral("name")).toString();
+    if(blocks)
+    {
+      const int function = obj.value(QStringLiteral("function")).toInt(-1);
+      if(function >= 0 && function < functions.size())
+        name += QStringLiteral(" · ") +
+                functions.at(function).toObject().value(QStringLiteral("name")).toString();
+    }
+    else if(!funcs)
+    {
+      name = m_Editors.size() == 1
+                 ? tr("Line %1").arg(line)
+                 : QFileInfo(file).fileName() + QStringLiteral(" · ") + QString::number(line);
+    }
+    auto item = new QTableWidgetItem(name);
+    item->setData(Qt::UserRole, obj);
+    item->setToolTip((name + QLatin1Char('\n') + file + QLatin1Char('\n') +
+                      mixText(obj.value(QStringLiteral("categories")).toObject()))
+                         .toHtmlEscaped());
+    m_Ranking->setItem(i, 0, item);
+    m_Ranking->setItem(i, 1, new NumericTableWidgetItem(QString::number(n), n));
+    m_Ranking->setItem(
+        i, 2,
+        new NumericTableWidgetItem(shareText(n, m_Total), m_Total > 0 ? 100.0 * n / m_Total : -1.0));
+  }
+  m_Ranking->setWordWrap(false);
+  m_Ranking->setColumnWidth(1, 66);
+  m_Ranking->setColumnWidth(2, 84);
+  m_Ranking->setSortingEnabled(true);
+  m_Ranking->sortItems(1, Qt::DescendingOrder);
+}
+
+void ShaderPerformance::showHotspot(int row, bool jump)
+{
+  if(row < 0 || row >= m_Ranking->rowCount())
+    return;
+  auto item = m_Ranking->item(row, 0);
+  const auto obj = item->data(Qt::UserRole).toJsonObject();
+  const int n = obj.value(QStringLiteral("count")).toInt(),
+            line = obj.value(QStringLiteral("line")).toInt();
+  const QString file = obj.value(QStringLiteral("file")).toString();
+  auto ed = sourceEditor(file);
+  QString text = tr("%1 · %2 instructions · %3").arg(item->text()).arg(n).arg(shareText(n, m_Total)) +
+                 QLatin1Char('\n') + mixText(obj.value(QStringLiteral("categories")).toObject());
+  if(m_Group->currentIndex() == 0 && ed && m_Spans.value(ed).contains(line))
+    text =
+        tr("Declaration line %1 · %2 instructions · %3").arg(line).arg(n).arg(shareText(n, m_Total)) +
+        QLatin1Char('\n') + mixText(obj.value(QStringLiteral("categories")).toObject());
+  if(jump)
+  {
+    if(ed && line > 0 && line <= ed->lineCount())
+      emit sourceLineSelected(static_cast<QObject *>(ed)->property("filename").toString(), line);
+    else
+      text = tr("Source not available for this entry.") + QLatin1Char('\n') + text;
+  }
+  m_Focus->setText(text);
+  m_Focus->setToolTip(text);
+}
+
+QJsonObject ShaderPerformance::shaderMetadata(const ShaderReflection &shader) const
+{
+  QJsonObject result;
+  result[QStringLiteral("entry")] = QString(shader.entryPoint);
+  result[QStringLiteral("capturePass")] = QString();
+  result[QStringLiteral("captureKeywords")] = QString();
+  result[QStringLiteral("captureStage")] = stageKey(shader.stage);
+  QString platform;
+  if(m_Ctx.APIProps().pipelineType == GraphicsAPI::Vulkan)
+    platform = QStringLiteral("Vulkan");
+  else if(shader.encoding == ShaderEncoding::GLSL)
+  {
+    // Desktop GL and GLES share the same pipeline enum. Require an ES version directive.
+    const QString prefix =
+        QString::fromUtf8(reinterpret_cast<const char *>(shader.rawBytes.data()),
+                          int(qMin(size_t(8192), shader.rawBytes.size())));
+    static const QRegularExpression es3(QStringLiteral(
+        "\\A(?:\\s|//[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*#\\s*version\\s+3[0-9]{2}\\s+es\\b"));
+    if(es3.match(prefix).hasMatch())
+      platform = QStringLiteral("GLES3");
+  }
+  result[QStringLiteral("capturePlatform")] = platform;
+
+  // The viewer can outlive the current event. Only take explicit metadata from this
+  // shader's own resource label, never from the selected draw or an inferred keyword list.
+  const ResourceDescription *resource = m_Ctx.GetResource(shader.resourceId);
+  QString label = resource ? ShaderFilterName(m_Ctx, *resource) : QString();
+  static const QRegularExpression tags(
+      QStringLiteral("[\\s,;|]+(Pass(?:Name)?|Keywords|Stage|LOD)\\s*[:=]\\s*"),
+      QRegularExpression::CaseInsensitiveOption);
+  auto matches = tags.globalMatch(label);
+  int firstTag = -1;
+  QMap<QString, QStringList> values;
+  while(matches.hasNext())
+  {
+    const QRegularExpressionMatch tag = matches.next();
+    if(firstTag < 0)
+      firstTag = tag.capturedStart();
+    const int end = matches.hasNext() ? matches.peekNext().capturedStart() : label.size();
+    QString value = label.mid(tag.capturedEnd(), end - tag.capturedEnd()).trimmed();
+    if(value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
+      value = value.mid(1, value.size() - 2).trimmed();
+    const QString key = tag.captured(1).toLower();
+    if(key == QLatin1String("pass") || key == QLatin1String("passname"))
+      values[QStringLiteral("capturePass")].append(value);
+    else if(key == QLatin1String("lod"))
+      values[QStringLiteral("captureLOD")].append(value);
+    else if(key == QLatin1String("keywords"))
+      values[QStringLiteral("captureKeywords")].append(
+          value.replace(QLatin1Char(','), QLatin1Char(' ')).simplified());
+  }
+  const QStringList levels = values.take(QStringLiteral("captureLOD"));
+  if(levels.size() == 1 && levels.first().toInt() > 0)
+    result[QStringLiteral("captureLOD")] = levels.first().toInt();
+  const QRegularExpression identifiers(
+      QStringLiteral("^[A-Za-z_][A-Za-z_0-9]*(?: [A-Za-z_][A-Za-z_0-9]*)*$"));
+  for(auto it = values.cbegin(); it != values.cend(); ++it)
+    if(it->size() == 1 && identifiers.match(it->first()).hasMatch())
+      result[it.key()] = it->first();
+  if(firstTag >= 0)
+    label.truncate(firstTag);
+  result[QStringLiteral("captureShader")] = ShortShaderName(label);
+  result[QStringLiteral("captureShaderPath")] = label;
+
+  return result;
+}
+
+void ShaderPerformance::bindReportPair(uint32_t eventId, ShaderStage stage)
+{
+  // A pinned viewer can outlive its pipeline publication. Snapshot only the companion input
+  // while both stages are bound. Do not run another analysis on every Event Browser click.
+  if(m_DrawWorker)
+    drawCompare(false);
+  m_PeerInput = {};
+  if(!eventId || !m_Ctx.IsCaptureLoaded() || eventId != m_Ctx.CurEvent() ||
+     (stage != ShaderStage::Vertex && stage != ShaderStage::Pixel))
+    return;
+  const ShaderStage other = stage == ShaderStage::Pixel ? ShaderStage::Vertex : ShaderStage::Pixel;
+  const ShaderReflection *peer = m_Ctx.CurPipelineState().GetShaderReflection(other);
+  if(!peer || peer->stage != other || peer->rawBytes.empty() ||
+     peer->rawBytes.size() > 16 * 1024 * 1024 ||
+     (peer->encoding != ShaderEncoding::GLSL && peer->encoding != ShaderEncoding::SPIRV))
+    return;
+
+  m_PeerInput = shaderMetadata(*peer);
+  m_PeerInput[QStringLiteral("captureEID")] = int(eventId);
+  const bool glsl = peer->encoding == ShaderEncoding::GLSL;
+  m_PeerInput[QStringLiteral("encoding")] = glsl ? QStringLiteral("GLSL") : QStringLiteral("SPIRV");
+  const QByteArray bytes = QByteArray::fromRawData(
+      reinterpret_cast<const char *>(peer->rawBytes.data()), int(peer->rawBytes.size()));
+  m_PeerInput[QStringLiteral("bytes")] = QString::fromLatin1(bytes.toBase64());
+  if(!glsl)
+  {
+    QJsonArray embedded;
+    for(const auto &f : peer->debugInfo.files)
+      if(!f.filename.empty() && !f.contents.empty())
+        embedded.append(QJsonObject{{QStringLiteral("file"), QString(f.filename)},
+                                    {QStringLiteral("text"), QString(f.contents)}});
+    if(!embedded.isEmpty())
+      m_PeerInput[QStringLiteral("embedded")] = embedded;
+  }
+}
+
+QJsonObject ShaderPerformance::explorerData() const
+{
+  if(m_Closing || !m_Bound || !m_Ctx.IsCaptureLoaded())
+    return QJsonObject();
+  QJsonObject result = m_Result;
+  if(!m_MaliTarget.isEmpty())
+    result[QStringLiteral("maliCore")] = m_MaliTarget;
+  const auto identity = shaderMetadata(*m_Shader);
+  for(auto it = identity.constBegin(); it != identity.constEnd(); ++it)
+    result[it.key()] = it.value();
+  if(!m_PeerInput.isEmpty())
+    result[QStringLiteral("peerInput")] = m_PeerInput;
+
+  if(m_Shader->encoding != ShaderEncoding::SPIRV || m_Shader->debugInfo.files.empty() ||
+     m_Result.contains(QStringLiteral("sources")))
+    return result;
+
+  // Use captured text only. OpLine filenames are identifiers and may refer to another
+  // machine. Resolve aliases exactly as the editor margins do, without reading those paths.
+  QMap<ScintillaEdit *, QStringList> paths;
+  QSet<QString> seen;
+  const QJsonArray lines =
+      m_Result.value(QStringLiteral("ops")).toObject().value(QStringLiteral("instructionLines")).toArray();
+  for(const QJsonValue &v : lines)
+  {
+    const QString file = v.toObject().value(QStringLiteral("file")).toString();
+    if(file.isEmpty() || seen.contains(file))
+      continue;
+    seen.insert(file);
+    if(ScintillaEdit *editor = sourceEditor(file))
+      paths[editor].push_back(file);
   }
 
-  QTreeWidgetItem *group = section(tr("Source line instructions"));
-  QTreeWidgetItem *container = new QTreeWidgetItem(group);
-  container->setFirstColumnSpanned(true);
-  m_Lines = new QTableWidget(lines.size(), 5, this);
-  QTableWidget *table = m_Lines;
-  table->setHorizontalHeaderLabels(
-      {tr("File"), tr("Line"), tr("Instructions"), tr("Share %"), tr("Instruction mix")});
-  table->setItemDelegateForColumn(3, new ShareDelegate(table));
-  table->setSortingEnabled(false);
-  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  table->setSelectionBehavior(QAbstractItemView::SelectRows);
-  table->setAlternatingRowColors(true);
-  table->verticalHeader()->hide();
-  const int total = ops.value(QLatin1String("functionOps")).toInt();
-  for(int i = 0; i < lines.size(); ++i)
+  QJsonArray sources;
+  for(int i = 0; i < m_Shader->debugInfo.files.count(); ++i)
   {
-    const QJsonObject source = lines[i].toObject();
-    const QString file = source.value(QLatin1String("file")).toString();
-    const int line = source.value(QLatin1String("line")).toInt();
-    const int count = source.value(QLatin1String("count")).toInt();
-    const double share = total > 0 ? 100.0 * double(count) / double(total) : -1.0;
-    QTableWidgetItem *fileItem = new QTableWidgetItem(QFileInfo(file).fileName());
-    fileItem->setData(Qt::UserRole, file);
-    fileItem->setToolTip(file);
-    table->setItem(i, 0, fileItem);
-    QTableWidgetItem *lineItem = new NumericTableWidgetItem(QString::number(line), line);
-    lineItem->setData(Qt::UserRole, line);
-    table->setItem(i, 1, lineItem);
-    QTableWidgetItem *countItem = new NumericTableWidgetItem(QString::number(count), count);
-    countItem->setData(Qt::UserRole, count);
-    table->setItem(i, 2, countItem);
-    QStringList mix;
-    const QJsonObject lineCategories = source.value(QLatin1String("categories")).toObject();
-    for(auto category = lineCategories.constBegin(); category != lineCategories.constEnd(); ++category)
-    {
-      if(category.value().toInt() > 0)
-        mix << tr("%1 %2 (%3%)")
-                   .arg(categoryLabel(category.key()))
-                   .arg(category.value().toInt())
-                   .arg(count > 0 ? QString::number(100.0 * category.value().toInt() / count, 'f', 1)
-                                  : QStringLiteral("0"));
-    }
-    QTableWidgetItem *mixItem = new QTableWidgetItem(mix.join(QLatin1String(" · ")));
-    mixItem->setToolTip(mixItem->text());
-    table->setItem(i, 4, mixItem);
-    table->setItem(
-        i, 3,
-        new NumericTableWidgetItem(
-            share >= 0.0 ? QString::number(share, 'f', 2) : QString(QChar(0x2014)), share));
-    ScintillaEdit *editor = sourceEditor(file);
-    if(editor && line > 0 && line <= editor->lineCount() && share >= 0.0)
-    {
-      editor->setMarginTypeN(3, SC_MARGIN_RTEXT);
-      editor->setMarginMaskN(3, 0);
-      editor->setMarginSensitiveN(3, true);
-      editor->setMarginWidthN(3, editor->textWidth(STYLE_LINENUMBER, " 100.00% "));
-      const int style = 240 + (share >= 20.0 ? 2 : share >= 5.0 ? 1 : 0);
-      const QColor foreground = palette().color(QPalette::Text);
-      const QColor background = palette().color(QPalette::Base);
-      const QColor tint(66, 153, 205);
-      const double weight = share >= 20.0 ? 0.40 : share >= 5.0 ? 0.23 : 0.10;
-      const QColor heat(qRound(background.red() * (1.0 - weight) + tint.red() * weight),
-                        qRound(background.green() * (1.0 - weight) + tint.green() * weight),
-                        qRound(background.blue() * (1.0 - weight) + tint.blue() * weight));
-      editor->styleSetFore(
-          style, foreground.red() | (foreground.green() << 8) | (foreground.blue() << 16));
-      editor->styleSetBack(style, heat.red() | (heat.green() << 8) | (heat.blue() << 16));
-      editor->styleSetFont(style, Formatter::FixedFont().family().toUtf8().constData());
-      editor->styleSetSize(style, Formatter::FixedFont().pointSize());
-      editor->marginSetText(
-          line - 1, (QString::number(share, 'f', 2) + QLatin1Char('%')).toUtf8().constData());
-      editor->marginSetStyle(line - 1, style);
-    }
+    const ShaderSourceFile &source = m_Shader->debugInfo.files[i];
+    if(source.contents.empty())
+      continue;
+    QStringList names = paths.value(m_Editors.value(i).data());
+    if(names.isEmpty() && !source.filename.empty())
+      names.push_back(source.filename);
+    const QString text = source.contents;
+    for(const QString &file : names)
+      sources.append(QJsonObject{{QStringLiteral("file"), file}, {QStringLiteral("text"), text}});
   }
-  connect(table, &QTableWidget::cellClicked, this,
-          [this](int row, int) { showLineDetails(row, false); });
-  connect(table, &QTableWidget::cellDoubleClicked, this,
-          [this](int row, int) { showLineDetails(row, true); });
-  table->resizeColumnsToContents();
-  table->setSortingEnabled(true);
-  const int height =
-      table->horizontalHeader()->sizeHint().height() + table->verticalHeader()->length() + 4;
-  table->setFixedHeight(qMin(height, 300));
-  container->setSizeHint(0, QSize(1, table->height()));
-  m_Results->setItemWidget(container, 0, table);
+  if(!sources.isEmpty())
+    result.insert(QStringLiteral("sources"), sources);
+  return result;
+}
+
+void ShaderPerformance::refreshSummary(const QJsonObject &ops, const QJsonObject &mali)
+{
+  const auto cats = ops.value(QStringLiteral("instructionCategories")).toObject();
+  const QJsonValue counts[] = {ops.value(QStringLiteral("functionOps")),
+                               cats.value(QStringLiteral("memorySample")),
+                               cats.value(QStringLiteral("controlFlow"))};
+  for(int i = 0; i < 3; ++i)
+    m_Totals[i]->setText(m_Totals[i]->toolTip() + QLatin1Char('\n') + number(counts[i]));
+  const auto variant = firstVariant(mali);
+  const auto props = variant.value(QStringLiteral("properties")).toObject();
+  m_Pipelines->setVisible(!variant.isEmpty());
+  m_Registers->setVisible(!variant.isEmpty());
+  if(variant.isEmpty())
+  {
+    m_Hint->setText(tr("No Mali estimate. Check Details for compiler diagnostics."));
+    return;
+  }
+  const auto totals = variant.value(QStringLiteral("pipelines"))
+                          .toObject()
+                          .value(QStringLiteral("total_cycles"))
+                          .toObject();
+  auto costs = totals.value(QStringLiteral("byPipeline")).toObject();
+  const auto bounds = totals.value(QStringLiteral("boundPipelines")).toArray();
+  if(!costs.contains(QStringLiteral("arith_total")))
+    costs.insert(QStringLiteral("arith_total"), costs.value(QStringLiteral("arithmetic")));
+  const QStringList keys = {QStringLiteral("arith_total"), QStringLiteral("load_store"),
+                            QStringLiteral("texture"), QStringLiteral("varying")};
+  const QStringList names = {tr("Arithmetic (A)"), tr("Load / store (LS)"),
+                             tr("Texture sampling (T)"), tr("Interpolation (V)")};
+  QStringList bottlenecks;
+  double highest = 0;
+  for(auto key : keys)
+    highest = qMax(highest, costs.value(key).toDouble());
+  for(int i = 0; i < keys.size(); ++i)
+  {
+    const auto v = costs.value(keys[i]);
+    bool bound =
+        bounds.contains(keys[i]) || (i == 0 && bounds.contains(QStringLiteral("arithmetic")));
+    if(bound && v.isDouble())
+      bottlenecks << names[i];
+    auto bar = new QTableWidgetItem();
+    bar->setData(Qt::UserRole, highest > 0 ? v.toDouble() / highest : 0.0);
+    bar->setData(Qt::UserRole + 1, bound);
+    m_Pipelines->setItem(i, 0, new QTableWidgetItem(names[i]));
+    m_Pipelines->setItem(i, 1, bar);
+    auto value = new QTableWidgetItem(number(v));
+    value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    if(bound)
+    {
+      value->setBackground(QColor(160, 75, 12));
+      value->setForeground(Qt::white);
+    }
+    m_Pipelines->setItem(i, 2, value);
+  }
+  m_Pipelines->setAlternatingRowColors(false);
+  m_Pipelines->resizeColumnToContents(0);
+  m_Pipelines->resizeColumnToContents(2);
+  const int spill = props.value(QStringLiteral("stack_spill_bytes")).toInt(-1);
+  QString hint = tr("%1 · %2 · Estimated cycles")
+                     .arg(m_Mali->currentText(), variant.value(QStringLiteral("name")).toString());
+  if(!bottlenecks.empty())
+    hint += QLatin1Char('\n') + tr("Bound by %1").arg(bottlenecks.join(QStringLiteral(" + ")));
+  if(spill > 0)
+    hint +=
+        QLatin1Char('\n') + tr("Spill: %1 B. Check the lifetime of temporary variables.").arg(spill);
+  m_Hint->setText(hint);
+  m_Registers->setText(tr("Work registers %1 · Occupancy %2% · FP16 %3%")
+                           .arg(number(props.value(QStringLiteral("work_registers_used"))),
+                                number(props.value(QStringLiteral("thread_occupancy"))),
+                                number(props.value(QStringLiteral("fp16_arithmetic")))));
+}
+
+namespace
+{
+QString drawBaselinePath()
+{
+  return ConfigFilePath(QStringLiteral("shader-draw-baseline.json"));
+}
+
+QJsonObject drawBaseline()
+{
+  QFile f(drawBaselinePath());
+  if(!f.open(QIODevice::ReadOnly) || f.size() > 1024 * 1024)
+    return {};
+  auto obj = QJsonDocument::fromJson(f.readAll()).object();
+  if(obj.value(QStringLiteral("schema")).toString() != QLatin1String("bread-draw/v1") ||
+     obj.value(QStringLiteral("draw")).toObject().value(QStringLiteral("eid")).toInt() <= 0 ||
+     obj.value(QStringLiteral("stages")).toArray().isEmpty())
+    return {};
+  return obj;
+}
+}
+
+void ShaderPerformance::drawCompare(bool save)
+{
+  if(m_DrawWorker)
+  {
+    auto p = m_DrawWorker.data();
+    m_DrawWorker.clear();
+    p->kill();
+    m_DrawA->setText(tr("Save draw A"));
+    m_DrawB->setEnabled(true);
+    m_Comparison->setText(tr("Cancelled."));
+    return;
+  }
+  const auto before = save ? QJsonObject() : drawBaseline();
+  if(!save && before.isEmpty())
+  {
+    m_Comparison->setText(
+        tr("Save draw A first. Open the other RDC or select a second draw, then compare B."));
+    return;
+  }
+  if(m_Worker || m_Result.isEmpty() || !m_ReportCapture || !m_Bound || m_Closing)
+  {
+    m_Comparison->setText(tr("Wait for shader analysis to finish."));
+    return;
+  }
+  auto cap = m_ReportCapture();
+  const int eid = cap.value(QStringLiteral("captureEID")).toInt();
+  auto draw = ShaderDrawReport(m_Ctx, eid);
+  if(draw.isEmpty() || !eid || !m_Ctx.IsCaptureLoaded())
+  {
+    m_Comparison->setText(tr("Select a draw with a bound shader in the Event Browser."));
+    return;
+  }
+  auto active = cap.value(QStringLiteral("captureStage")).toString();
+  if(active != QLatin1String("frag") && active != QLatin1String("vert") &&
+     active != QLatin1String("comp"))
+  {
+    m_Comparison->setText(tr("Choose a vertex, fragment or compute shader first."));
+    return;
+  }
+  draw[QStringLiteral("captureName")] = QFileInfo(QString(m_Ctx.GetCaptureFilename())).fileName();
+  draw[QStringLiteral("replayVendor")] = ToQStr(m_Ctx.APIProps().vendor);
+  auto host = m_Ctx.Replay().CurrentRemote();
+  QString device = host.IsConnected() ? QString(host.Hostname()) : QStringLiteral("local");
+  draw[QStringLiteral("replayDevice")] = QString::fromLatin1(
+      QCryptographicHash::hash(device.toUtf8(), QCryptographicHash::Sha256).toHex());
+  QJsonObject job;
+  job[QStringLiteral("operation")] = QStringLiteral("rdcDrawSnapshot");
+  job[QStringLiteral("draw")] = draw;
+  auto peer = cap.value(QStringLiteral("peerInput")).toObject();
+  peer.remove(QStringLiteral("embedded"));
+  job[QStringLiteral("peerInput")] = peer;
+  QJsonObject compact;
+  for(auto k : {"captureShader", "captureStage", "capturePass", "captureLOD", "captureKeywords",
+                "capturePlatform", "captureEID", "entry", "sha256", "mali", "maliCore"})
+    compact[QLatin1String(k)] = cap.value(QLatin1String(k));
+  // Pin the target actually analyzed even if a later target selection failed.
+  compact[QStringLiteral("maliCore")] = m_Result.value(QStringLiteral("maliCore"));
+  auto ops = cap.value(QStringLiteral("ops")).toObject();
+  QJsonObject counts;
+  for(auto k : {"functionOps", "moduleOps", "memoryBreakdown", "instructionCategories",
+                "imageOps87to99", "source", "pressurePeak", "risk"})
+    counts[QLatin1String(k)] = ops.value(QLatin1String(k));
+  compact[QStringLiteral("ops")] = counts;
+  job[QStringLiteral("capture")] = compact;
+  auto temp = std::make_shared<QTemporaryDir>();
+  auto file = temp->filePath(QStringLiteral("request.json"));
+  if(!temp->isValid() || !writeFile(file, QJsonDocument(job).toJson(QJsonDocument::Compact)))
+  {
+    m_Comparison->setText(tr("Cannot write the temporary request."));
+    return;
+  }
+  auto p = new QProcess(QCoreApplication::instance());
+  m_DrawWorker = p;
+  m_DrawA->setText(tr("Cancel"));
+  m_DrawB->setEnabled(false);
+  m_Delta->setRowCount(0);
+  m_Comparison->setText(tr("Analyzing the shaders bound at EID %1…").arg(eid));
+  p->setWorkingDirectory(QCoreApplication::applicationDirPath());
+  p->setStandardInputFile(QProcess::nullDevice());
+  QPointer<ShaderPerformance> self(this);
+  auto finish = [self, p, temp, save, before, eid](bool ok) {
+    p->deleteLater();
+    if(!self || self->m_DrawWorker != p || self->m_Closing)
+      return;
+    self->m_DrawWorker.clear();
+    self->m_DrawA->setText(tr("Save draw A"));
+    self->m_DrawB->setEnabled(true);
+    QFile result(temp->filePath(QStringLiteral("result.json")));
+    QJsonObject current;
+    if(ok && result.open(QIODevice::ReadOnly) && result.size() <= 1024 * 1024)
+      current = QJsonDocument::fromJson(result.readAll()).object();
+    if(current.value(QStringLiteral("schema")).toString() != QLatin1String("bread-draw/v1") ||
+       current.value(QStringLiteral("draw")).toObject().value(QStringLiteral("eid")).toInt() != eid)
+    {
+      self->m_Comparison->setText(
+          tr("Draw analysis failed. Check BreadFrames and the bound shader."));
+      return;
+    }
+    if(save)
+    {
+      QSaveFile f(drawBaselinePath());
+      auto data = QJsonDocument(current).toJson(QJsonDocument::Compact);
+      if(!f.open(QIODevice::WriteOnly) || f.write(data) != data.size() || !f.commit())
+      {
+        self->m_Comparison->setText(
+            tr("Could not save draw A. Check configuration folder permissions."));
+        return;
+      }
+      self->m_Comparison->setText(
+          tr("Saved A · EID %1. Select B in this or another RDC and click Compare draw B.").arg(eid));
+      self->showDrawBaseline();
+    }
+    else
+    {
+      auto dialog = new UnityShaderCompare(self, {}, true);
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->showDraws(before, current);
+      self->m_Comparison->setText(tr("Compared draw B · EID %1.").arg(eid));
+    }
+  };
+  connect(p, &QProcess::errorOccurred, p, [finish](QProcess::ProcessError e) {
+    if(e == QProcess::FailedToStart)
+      finish(false);
+  });
+  connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), p,
+          [finish](int code, QProcess::ExitStatus s) { finish(!code && s == QProcess::NormalExit); });
+  QTimer::singleShot(165000, p, [p]() {
+    if(p->state() != QProcess::NotRunning)
+      p->kill();
+  });
+  p->start(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("BreadFrames.exe")),
+           {QStringLiteral("--shader-profile"), file});
+}
+
+void ShaderPerformance::showDrawBaseline()
+{
+  const auto saved = drawBaseline();
+  auto draw = saved.value(QStringLiteral("draw")).toObject();
+  if(draw.isEmpty())
+  {
+    m_DrawInfo->setText(tr("RDC · Save A, then select B in the same or another capture."));
+    return;
+  }
+  const auto stages = saved.value(QStringLiteral("stages")).toArray();
+  auto shader = stages.first().toObject().value(QStringLiteral("captureShader")).toString();
+  auto text = tr("A · %1 · Frame %2 · EID %3 · %4")
+                  .arg(draw.value(QStringLiteral("captureName")).toString())
+                  .arg(draw.value(QStringLiteral("frameNumber")).toInt())
+                  .arg(draw.value(QStringLiteral("eid")).toInt())
+                  .arg(shader);
+  m_DrawInfo->setText(text.left(124));
+  m_DrawInfo->setToolTip(text.toHtmlEscaped());
+}
+
+void ShaderPerformance::comparePinned()
+{
+  if(baseline.result.isEmpty() || baseline.stage != stageKey(m_Shader->stage) ||
+     baseline.entry != QString(m_Shader->entryPoint) ||
+     baseline.source !=
+         m_Result.value(QStringLiteral("ops")).toObject().value(QStringLiteral("source")).toString())
+  {
+    m_Delta->setRowCount(0);
+    m_Comparison->setText(
+        tr("Set a baseline with the same stage, entry point and input format first."));
+    return;
+  }
+  compare(baseline.result, m_Result, baseline.title + QStringLiteral(" → ") + m_Title->text());
+}
+
+void ShaderPerformance::compare(const QJsonObject &before, const QJsonObject &after,
+                                const QString &name)
+{
+  m_Delta->setRowCount(0);
+  const auto a = before.value(QStringLiteral("ops")).toObject(),
+             b = after.value(QStringLiteral("ops")).toObject();
+  if(!a.contains(QStringLiteral("functionOps")) || !b.contains(QStringLiteral("functionOps")) ||
+     a.value(QStringLiteral("source")) != b.value(QStringLiteral("source")))
+  {
+    m_Comparison->setText(
+        tr("No comparable instruction counts. Check the shader format and compilation."));
+    m_Comparison->setToolTip(b.value(QStringLiteral("unavailable")).toString());
+    return;
+  }
+  m_Comparison->setText(name + QLatin1Char('\n') + tr("Static instructions · After minus before"));
+  auto add = [&](QString label, double x, double y) {
+    const int row = m_Delta->rowCount();
+    m_Delta->insertRow(row);
+    m_Delta->setItem(row, 0, new QTableWidgetItem(label));
+    m_Delta->item(row, 0)->setToolTip(label);
+    for(int col = 1; col < 4; ++col)
+    {
+      const double val = col == 1 ? x : col == 2 ? y : y - x;
+      auto item = new QTableWidgetItem((col == 3 && val > 0 ? QStringLiteral("+") : QString()) +
+                                       QString::number(val, 'g', 8));
+      item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      if(col == 3 && val != 0)
+        item->setForeground(val < 0 ? QColor(30, 170, 115) : QColor(221, 116, 43));
+      m_Delta->setItem(row, col, item);
+    }
+  };
+  add(tr("Instructions"), a.value(QStringLiteral("functionOps")).toInt(),
+      b.value(QStringLiteral("functionOps")).toInt());
+  auto ac = a.value(QStringLiteral("instructionCategories")).toObject(),
+       bc = b.value(QStringLiteral("instructionCategories")).toObject();
+  for(auto it = bc.begin(); it != bc.end(); ++it)
+    if(!ac.contains(it.key()))
+      ac[it.key()] = 0;
+  for(auto it = ac.begin(); it != ac.end(); ++it)
+    if(it.value().toInt() || bc.value(it.key()).toInt())
+      add(categoryLabel(it.key()), it.value().toInt(), bc.value(it.key()).toInt());
+  const auto x = firstVariant(before.value(QStringLiteral("mali")).toObject()),
+             y = firstVariant(after.value(QStringLiteral("mali")).toObject());
+  if(!x.isEmpty() && !y.isEmpty() &&
+     before.value(QStringLiteral("maliCore")) == after.value(QStringLiteral("maliCore")) &&
+     x.value(QStringLiteral("name")) == y.value(QStringLiteral("name")))
+  {
+    auto cycles = [](QJsonObject v) {
+      return v.value(QStringLiteral("pipelines"))
+          .toObject()
+          .value(QStringLiteral("total_cycles"))
+          .toObject()
+          .value(QStringLiteral("byPipeline"))
+          .toObject();
+    };
+    const auto xc = cycles(x), yc = cycles(y);
+    auto match = [&](QString title, const QJsonObject &l, const QJsonObject &r, QString key) {
+      if(l.value(key).isDouble() && r.value(key).isDouble())
+        add(title, l.value(key).toDouble(), r.value(key).toDouble());
+    };
+    match(tr("Spill (B)"), x.value(QStringLiteral("properties")).toObject(),
+          y.value(QStringLiteral("properties")).toObject(), QStringLiteral("stack_spill_bytes"));
+    match(tr("A cycles"), xc, yc, QStringLiteral("arith_total"));
+    match(tr("A cycles"), xc, yc, QStringLiteral("arithmetic"));
+    match(tr("LS cycles"), xc, yc, QStringLiteral("load_store"));
+    match(tr("T cycles"), xc, yc, QStringLiteral("texture"));
+    match(tr("V cycles"), xc, yc, QStringLiteral("varying"));
+  }
+  for(int i = 1; i < 4; i++)
+    m_Delta->resizeColumnToContents(i);
 }
 
 ScintillaEdit *ShaderPerformance::sourceEditor(const QString &path) const
@@ -809,305 +1935,6 @@ ScintillaEdit *ShaderPerformance::sourceEditor(const QString &path) const
              : NULL;
 }
 
-void ShaderPerformance::showLineDetails(int row, bool jump)
-{
-  if(!m_Lines || row < 0 || row >= m_Lines->rowCount())
-    return;
-  const QString file = m_Lines->item(row, 0)->data(Qt::UserRole).toString();
-  const int line = m_Lines->item(row, 1)->data(Qt::UserRole).toInt();
-  const int count = m_Lines->item(row, 2)->data(Qt::UserRole).toInt();
-  const QStringList details =
-      m_Lines->item(row, 4)->text().split(QLatin1String(" · "), QString::SkipEmptyParts);
-  m_ScanStatus->setText(
-      tr("Source line %1 · %2 instructions · %3").arg(line).arg(count).arg(QFileInfo(file).fileName()) +
-      (details.isEmpty() ? QString() : QLatin1Char('\n') + details.join(QLatin1String(" · "))));
-  if(jump)
-  {
-    ScintillaEdit *editor = sourceEditor(file);
-    if(editor && line > 0 && line <= editor->lineCount())
-      emit sourceLineSelected(static_cast<QObject *>(editor)->property("filename").toString(), line);
-  }
-}
-
-ShaderPerformance::~ShaderPerformance()
-{
-  cancelScan();
-}
-
-void ShaderPerformance::cancelScan()
-{
-  if(m_Cancel)
-    m_Cancel->store(true);
-}
-
-void ShaderPerformance::collectBindings(const PipeState &pipe, ActionFlags flags, uint32_t eid,
-                                        QMap<QString, Binding> &bindings)
-{
-  const bool compute = bool(flags & ActionFlags::Dispatch);
-  const bool mesh = bool(flags & ActionFlags::MeshDispatch);
-  const bool draw = bool(flags & ActionFlags::Drawcall);
-  if(!compute && !mesh && !draw)
-    return;
-  const ShaderStage stages[] = {ShaderStage::Vertex,   ShaderStage::Hull,  ShaderStage::Domain,
-                                ShaderStage::Geometry, ShaderStage::Pixel, ShaderStage::Compute,
-                                ShaderStage::Task,     ShaderStage::Mesh};
-  for(ShaderStage stage : stages)
-  {
-    if(compute ? stage != ShaderStage::Compute
-       : mesh ? stage != ShaderStage::Task && stage != ShaderStage::Mesh && stage != ShaderStage::Pixel
-              : stage == ShaderStage::Compute || stage == ShaderStage::Task ||
-                    stage == ShaderStage::Mesh)
-      continue;
-    const ResourceId id = pipe.GetShader(stage);
-    if(id == ResourceId())
-      continue;
-    const QString entry = QString(pipe.GetShaderEntryPoint(stage));
-    const QString key =
-        QString::number(int(stage)) + QLatin1Char('|') + ToQStr(id) + QLatin1Char('|') + entry;
-    auto it = bindings.find(key);
-    if(it == bindings.end())
-    {
-      Binding value;
-      value.stage = stage;
-      value.id = id;
-      value.entry = entry;
-      value.instructions = staticSpirvInstructions(pipe.GetShaderReflection(stage));
-      it = bindings.insert(key, value);
-    }
-    it->events.push_back(eid);
-  }
-}
-
-void ShaderPerformance::scanFrame()
-{
-  if(m_Cancel)
-  {
-    cancelScan();
-    m_ScanStatus->setText(tr("Stopping after the current replay event…"));
-    return;
-  }
-  if(!m_Ctx.IsCaptureLoaded())
-    return;
-  QVector<QPair<uint32_t, ActionFlags>> events;
-  std::function<void(const rdcarray<ActionDescription> &)> collect =
-      [&](const rdcarray<ActionDescription> &actions) {
-        for(const ActionDescription &action : actions)
-        {
-          if(!action.children.empty())
-            collect(action.children);
-          else if(action.flags &
-                  (ActionFlags::Drawcall | ActionFlags::MeshDispatch | ActionFlags::Dispatch))
-            events.push_back(qMakePair(action.eventId, action.flags));
-        }
-      };
-  collect(m_Ctx.CurRootActions());
-  if(events.isEmpty())
-  {
-    m_ScanStatus->setText(tr("No draw or dispatch events are available for a frame scan."));
-    return;
-  }
-
-  m_Cancel = std::make_shared<std::atomic<bool>>(false);
-  const auto canceled = m_Cancel;
-  m_ScanFrame->setText(tr("Cancel scan"));
-  m_ScanStatus->setText(tr("Scanning frame shaders… %1 events").arg(events.size()));
-  // Timing uses the Event Browser's canonical counters and validity rules.
-  EventBrowser *browser = m_Ctx.HasEventBrowser()
-                              ? qobject_cast<EventBrowser *>(m_Ctx.GetEventBrowser()->Widget())
-                              : NULL;
-  if(browser)
-    browser->RequestGpuTimes();
-  QPointer<ShaderPerformance> self(this);
-  m_Ctx.Replay().AsyncInvoke([self, canceled, events](IReplayController *replay) {
-    QMap<QString, Binding> bindings;
-    struct RestoreEvent
-    {
-      IReplayController *controller;
-      uint32_t eventId;
-      ~RestoreEvent() { controller->SetFrameEvent(eventId, true); }
-    };
-    int scanned = 0;
-    {
-      RestoreEvent restore = {replay, replay->GetCurrentEventID()};
-      for(const auto &event : events)
-      {
-        if(canceled->load())
-          break;
-        replay->SetFrameEvent(event.first, false);
-        collectBindings(replay->GetPipelineState(), event.second, event.first, bindings);
-        ++scanned;
-        if(scanned % 32 == 0)
-          GUIInvoke::call(qApp, [self, canceled, scanned, events]() {
-            if(self && self->m_Cancel == canceled && !canceled->load())
-              self->m_ScanStatus->setText(
-                  tr("Scanning frame shaders… %1 / %2 events").arg(scanned).arg(events.size()));
-          });
-      }
-    }
-    const QVector<Binding> result = bindings.values().toVector();
-    GUIInvoke::call(qApp, [self, canceled, result, scanned, events]() {
-      if(!self || self->m_Cancel != canceled)
-        return;
-      self->m_Cancel.reset();
-      self->m_ScanFrame->setText(tr("Scan frame"));
-      if(!self->m_Ctx.IsCaptureLoaded())
-        return;
-      if(canceled->load())
-      {
-        self->m_ScanStatus->setText(tr("Frame scan canceled. Previous results were preserved."));
-        return;
-      }
-      self->m_Frame = result;
-      self->m_Scanned = scanned;
-      self->m_ShowFrame = true;
-      self->m_Scope->setEnabled(true);
-      self->refreshOverview();
-    });
-  });
-}
-
-void ShaderPerformance::refreshOverview()
-{
-  if(!m_Ctx.IsCaptureLoaded())
-    return;
-  QVector<Binding> bindings;
-  if(m_ShowFrame)
-    bindings = m_Frame;
-  else
-  {
-    const ActionDescription *action = m_Ctx.CurAction();
-    QMap<QString, Binding> current;
-    if(action && action->eventId == m_Ctx.CurEvent())
-      collectBindings(m_Ctx.CurPipelineState(), action->flags, action->eventId, current);
-    bindings = current.values().toVector();
-  }
-  EventBrowser *browser = m_Ctx.HasEventBrowser()
-                              ? qobject_cast<EventBrowser *>(m_Ctx.GetEventBrowser()->Widget())
-                              : NULL;
-  const double totalMs = browser ? browser->EventMilliseconds(0) : -1.0;
-  qint64 totalInstructions = 0;
-  bool allKnown = !bindings.isEmpty();
-  for(Binding &binding : bindings)
-  {
-    if(binding.id == m_Shader->resourceId && binding.stage == m_Shader->stage &&
-       m_SelectedCount >= 0 &&
-       (binding.entry.isEmpty() || binding.entry == QString(m_Shader->entryPoint)))
-      binding.instructions = m_SelectedCount;
-    if(binding.instructions < 0)
-      allKnown = false;
-    else
-      totalInstructions += binding.instructions;
-  }
-  m_Bindings = bindings;
-  const int sortColumn = m_Overview->horizontalHeader()->sortIndicatorSection();
-  const Qt::SortOrder sortOrder = m_Overview->horizontalHeader()->sortIndicatorOrder();
-  m_Overview->setSortingEnabled(false);
-  m_Overview->setRowCount(bindings.size());
-  for(int row = 0; row < bindings.size(); ++row)
-  {
-    const Binding &binding = bindings[row];
-    double ms = 0.0;
-    int measured = 0;
-    for(uint32_t eid : binding.events)
-    {
-      const double time = browser ? browser->EventMilliseconds(eid) : -1.0;
-      if(time >= 0.0)
-      {
-        ms += time;
-        ++measured;
-      }
-    }
-    const bool complete = measured == binding.events.size() && measured > 0;
-    const double gpuShare = complete && totalMs > 0.0 ? 100.0 * ms / totalMs : -1.0;
-    const double staticShare = allKnown && totalInstructions > 0 && binding.instructions >= 0
-                                   ? 100.0 * double(binding.instructions) / double(totalInstructions)
-                                   : -1.0;
-    const QString dash(QChar(0x2014));
-    auto numberCell = [&](int column, double value, int precision) {
-      QTableWidgetItem *item = new NumericTableWidgetItem(
-          value < 0.0 ? dash : QString::number(value, 'f', precision), value);
-      item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-      m_Overview->setItem(row, column, item);
-    };
-    QTableWidgetItem *name = new QTableWidgetItem(QString(m_Ctx.GetResourceName(binding.id)));
-    name->setData(Qt::UserRole, row);
-    name->setToolTip(ToQStr(binding.id));
-    m_Overview->setItem(row, 0, name);
-    m_Overview->setItem(
-        row, 1, new QTableWidgetItem(QString(m_Ctx.CurPipelineState().Abbrev(binding.stage))));
-    numberCell(2, gpuShare, 2);
-    numberCell(3, complete ? ms : -1.0, 6);
-    numberCell(4, binding.events.size(), 0);
-    numberCell(5, binding.instructions, 0);
-    numberCell(6, staticShare, 2);
-    m_Overview->setItem(row, 7, new QTableWidgetItem(binding.entry));
-    const QString coverage = tr("Timing coverage %1 / %2 actions. GPU shares overlap across shader "
-                                "stages. Missing timings leave linked ms unavailable.")
-                                 .arg(measured)
-                                 .arg(binding.events.size());
-    for(int col : {2, 3, 4})
-      m_Overview->item(row, col)->setToolTip(coverage);
-    if(binding.id == m_Shader->resourceId && binding.stage == m_Shader->stage &&
-       (binding.entry.isEmpty() || binding.entry == QString(m_Shader->entryPoint)))
-      for(int col = 0; col < m_Overview->columnCount(); ++col)
-      {
-        QFont font = m_Overview->item(row, col)->font();
-        font.setBold(true);
-        m_Overview->item(row, col)->setFont(font);
-      }
-  }
-  m_Overview->resizeColumnsToContents();
-  m_Overview->setColumnWidth(0, qMin(230, qMax(100, m_Overview->columnWidth(0))));
-  m_Overview->setSortingEnabled(true);
-  m_Overview->sortItems(sortColumn, sortOrder);
-  m_Scope->setText(m_ShowFrame ? tr("Frame shaders") : tr("Current event"));
-  if(!m_Cancel)
-    m_ScanStatus->setText(
-        (m_ShowFrame ? tr("Scanned %1 events · %2 shader bindings").arg(m_Scanned).arg(bindings.size())
-                     : tr("Current event · %1 shader bindings").arg(bindings.size())) +
-        QLatin1Char('\n') +
-        (browser && !browser->TimingDevice().isEmpty()
-             ? browser->TimingDevice()
-             : tr("Use Ctrl+T to collect replay-device GPU timings.")));
-  filterOverview();
-}
-
-void ShaderPerformance::filterOverview()
-{
-  const QString filter = m_Filter->text();
-  for(int row = 0; row < m_Overview->rowCount(); ++row)
-  {
-    bool visible = filter.isEmpty();
-    for(int col : {0, 1, 7})
-      visible = visible || m_Overview->item(row, col)->text().contains(filter, Qt::CaseInsensitive);
-    m_Overview->setRowHidden(row, !visible);
-  }
-}
-
-void ShaderPerformance::openBinding(int row)
-{
-  if(!m_Ctx.IsCaptureLoaded() || row < 0 || row >= m_Overview->rowCount())
-    return;
-  const int index = m_Overview->item(row, 0)->data(Qt::UserRole).toInt();
-  if(index < 0 || index >= m_Bindings.size() || m_Bindings[index].events.isEmpty())
-    return;
-  const Binding binding = m_Bindings[index];
-  const uint32_t eid = binding.events.front();
-  m_Ctx.SetEventID({}, eid, eid);
-  if(!m_Ctx.IsCaptureLoaded())
-    return;
-  const PipeState &pipe = m_Ctx.CurPipelineState();
-  const ShaderReflection *reflection = pipe.GetShaderReflection(binding.stage);
-  if(!reflection || reflection->resourceId != binding.id ||
-     (!binding.entry.isEmpty() && QString(pipe.GetShaderEntryPoint(binding.stage)) != binding.entry))
-    return;
-  IShaderViewer *viewer = m_Ctx.ViewShader(reflection, binding.stage == ShaderStage::Compute
-                                                           ? pipe.GetComputePipelineObject()
-                                                           : pipe.GetGraphicsPipelineObject());
-  if(viewer)
-    m_Ctx.AddDockWindow(viewer->Widget(), DockReference::AddTo, this->parentWidget());
-}
-
 void ShaderPerformance::display(const QJsonObject &result)
 {
   const QJsonObject ops = result.value(QLatin1String("ops")).toObject();
@@ -1115,16 +1942,25 @@ void ShaderPerformance::display(const QJsonObject &result)
   const QString asic = result.value(QLatin1String("amdAsic")).toString();
   populate(m_Mali, result.value(QLatin1String("maliCores")).toArray(), core);
   populate(m_AMD, result.value(QLatin1String("amdAsics")).toArray(), asic);
-  m_Lines = NULL;
+  m_Result = result;
+  m_DrawA->setEnabled(true);
+  m_DrawB->setEnabled(!m_DrawWorker);
+  m_Focus->setToolTip(QString());
+  m_LastEditor.clear();
+  m_Delta->setRowCount(0);
+  m_Comparison->setText(
+      tr("Drop a Unity source file to compare project versions, or GLSL / SPIR-V to compare with the capture."));
   m_Results->clear();
-  m_Status->setText(tr("Static estimates · %1 · %2")
-                        .arg(stageKey(m_Shader->stage),
-                             result.value(QLatin1String("sha256")).toString().left(12)));
+  m_Status->setText(tr("Static analysis · %1").arg(core));
   m_Status->setToolTip(
       tr("Pipeline cycles overlap. They cannot be added or converted to device milliseconds."));
-  m_SelectedCount = ops.value(QLatin1String("functionOps")).toInt(-1);
-  if(m_Ctx.IsCaptureLoaded())
-    refreshOverview();
+  showSourceLines(ops);
+  refreshSummary(ops, result.value(QStringLiteral("mali")).toObject());
+  for(auto b : {m_Pin, m_UsePin, m_Open})
+    b->setEnabled(m_Total >= 0);
+  m_Focus->setText(m_ByLine.empty()
+                       ? tr("No SPIR-V source line mapping is available.")
+                       : tr("Hover over a count or select source lines to inspect them."));
   QTreeWidgetItem *counts =
       section(m_Shader->encoding == ShaderEncoding::GLSL ? tr("SPIR-V recompiled from GLSL")
                                                          : tr("Captured SPIR-V"));
@@ -1135,7 +1971,14 @@ void ShaderPerformance::display(const QJsonObject &result)
     metric(counts, tr("Image ops 87–99"), number(ops.value(QLatin1String("imageOps87to99"))));
 
     showInstructionCategories(ops);
-    showSourceLines(ops);
+    auto mem = ops.value(QStringLiteral("memoryBreakdown")).toObject();
+    if(!mem.isEmpty())
+    {
+      auto group = section(tr("Static memory operations"));
+      metric(group, tr("Temporary loads / stores"), QStringLiteral("%1 / %2").arg(number(mem.value(QStringLiteral("temporaryLoad"))), number(mem.value(QStringLiteral("temporaryStore")))));
+      metric(group, tr("Resource loads / stores"), QStringLiteral("%1 / %2").arg(number(mem.value(QStringLiteral("resourceLoad"))), number(mem.value(QStringLiteral("resourceStore")))));
+      metric(group, tr("Other loads / stores"), QStringLiteral("%1 / %2").arg(number(mem.value(QStringLiteral("otherLoad"))), number(mem.value(QStringLiteral("otherStore")))));
+    }
   }
   else
   {
@@ -1158,6 +2001,7 @@ void ShaderPerformance::display(const QJsonObject &result)
   {
     metric(section(core), tr("Unavailable"),
            mali.value(QLatin1String("reason")).toString().left(500));
+    emit analysisReady();
     return;
   }
   for(const QJsonValue &shader : shaders)
@@ -1184,4 +2028,5 @@ void ShaderPerformance::display(const QJsonObject &result)
       showCycles(cycles);
     }
   }
+  emit analysisReady();
 }

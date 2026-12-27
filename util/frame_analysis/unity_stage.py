@@ -51,6 +51,7 @@ class Stage:
         self.base = base
         self.project = project
         self.source = source
+        self.editor = editor
         self.allowed_roots = [Path(project).resolve() if project else source.parent.resolve()]
         self.cg = editor.parent/'Data/CGIncludes'
         self.copied = {}
@@ -65,14 +66,37 @@ class Stage:
             self.manifest = json.loads(read(project/'Packages/manifest.json')).get('dependencies', {})
 
     @staticmethod
-    def _package_name(path):
+    def _package_info(path):
         descriptor = path/'package.json'
         if descriptor.is_file():
             try:
-                return json.loads(read(descriptor)).get('name')
+                info = json.loads(read(descriptor))
+                return info if isinstance(info, dict) else {}
             except (OSError, ValueError):
-                return None
-        return None
+                pass
+        return {}
+
+    def logical_path(self, path):
+        """A stable Unity path for matching sources across projects and package versions."""
+        for name, root in self.packages.items():
+            if root and root in path.parents:
+                return 'Packages/' + name + '/' + path.relative_to(root).as_posix()
+        if self.project and self.project in path.parents:
+            parts = path.relative_to(self.project).parts
+            package_index = (1 if parts[0] == 'Packages' else
+                             2 if parts[:2] == ('Library', 'PackageCache') else None)
+            if package_index and len(parts) > package_index + 1:
+                root = self.project.joinpath(*parts[:package_index + 1])
+                name = self._package_info(root).get('name')
+                if isinstance(name, str) and name and self._package_root(name) == root:
+                    return 'Packages/' + name + '/' + path.relative_to(root).as_posix()
+            return path.relative_to(self.project).as_posix()
+        cg = self.cg.resolve()
+        if cg in path.parents:
+            return 'CGIncludes/' + path.relative_to(cg).as_posix()
+        if not self.project and self.source.parent in path.parents:
+            return path.relative_to(self.source.parent).as_posix()
+        return path.name
 
     def _package_root(self, package):
         if package in self.packages:
@@ -82,9 +106,9 @@ class Stage:
             return None
 
         item = self.lock.get(package, {})
-        version = str(item.get('version', ''))
-        package_hash = str(item.get('hash', ''))
         declared = str(self.manifest.get(package, ''))
+        version = str(item.get('version') or declared)
+        package_hash = str(item.get('hash', ''))
         packages_dir = self.project/'Packages'
         candidates = [packages_dir/package]
 
@@ -92,7 +116,7 @@ class Stage:
         # manifest-relative file: URI. Resolve that path before looking in the
         # PackageCache, since embedded package directory names can include a
         # version suffix (for example universal@14.0.12).
-        for value in (version, declared):
+        for value in dict.fromkeys((version, declared)):
             if value.lower().startswith('file:'):
                 relative = value[5:].split('#', 1)[0]
                 candidate = Path(relative)
@@ -100,14 +124,17 @@ class Stage:
                     candidate = packages_dir/candidate
                 candidates.append(candidate)
 
-        embedded = list(packages_dir.glob(package+'@*'))
-        if len(embedded) == 1 and not version.startswith('file:'):
-            candidates.extend(embedded)
+        embedded = sorted(packages_dir.glob(package+'@*'))
+        if not version.lower().startswith('file:'):
+            if version:
+                candidates.extend(p for p in embedded if p.name == package+'@'+version)
+            elif len(embedded) == 1:
+                candidates.extend(embedded)
 
         cache = self.project/'Library/PackageCache'
-        if version and not version.lower().startswith('file:'):
+        if re.fullmatch(r'[\w.+-]+', version):
             candidates.append(cache/(package+'@'+version))
-        if package_hash:
+        if re.fullmatch(r'[\w.+-]+', package_hash):
             candidates.append(cache/(package+'@'+package_hash))
 
         # An unresolved lock may still have a single cached copy. If multiple
@@ -115,16 +142,21 @@ class Stage:
         # one. Resolve candidates by package.json name and the locked version
         # where the folder name does not identify a version itself.
         cached = sorted(cache.glob(package+'@*'))
-        named = []
+        named, matching = [], []
         for candidate in cached:
-            package_name = self._package_name(candidate)
-            if package_name == package:
+            info = self._package_info(candidate)
+            if info.get('name') == package:
                 named.append(candidate)
-        pinned = [p for p in named if p.name == package+'@'+version or
-                  (package_hash and p.name == package+'@'+package_hash)]
-        if not pinned and len(named) == 1 and not version:
-            pinned = named
-        candidates.extend(pinned)
+                if (package_hash and candidate.name.startswith(package+'@') and
+                        re.fullmatch(r'[a-fA-F0-9]{7,}', candidate.name.split('@', 1)[1]) and
+                        package_hash.startswith(candidate.name.split('@', 1)[1])):
+                    matching.append(candidate)
+                elif version and info.get('version') == version and not package_hash:
+                    matching.append(candidate)
+        if not version and not package_hash:
+            matching = named
+        if len(matching) == 1:
+            candidates.extend(matching)
 
         selected = None
         seen = set()
@@ -136,12 +168,11 @@ class Stage:
             if candidate in seen or not candidate.is_dir():
                 continue
             seen.add(candidate)
-            package_name = self._package_name(candidate)
+            package_name = self._package_info(candidate).get('name')
             if package_name and package_name != package:
                 continue
-            # Exact manifest/lock paths and package-name-matched directories
-            # are authoritative. A lone cache folder is accepted for older
-            # packages without package.json metadata in test fixtures.
+            # A plain embedded folder may lack a descriptor. For suffixed or
+            # cached folders require an exact match on the declared package name.
             if package_name == package or candidate.name == package:
                 selected = candidate
                 break
@@ -156,13 +187,21 @@ class Stage:
         if name.startswith('/') or ':' in name or name.startswith('//'):
             raise ValueError('Absolute include path not supported: ' + name)
         candidates = [parent/name]
+        # A nested include can use paths relative to the owning ShaderLab file.
+        # Prefer its own siblings, then the host, before generic project roots.
+        # Explicit Unity paths retain their existing asset and package resolution.
+        if parent != self.source.parent and not name.startswith(('Assets/', 'Packages/')):
+            candidates.append(self.source.parent/name)
         if self.project:
             if name.startswith('Packages/'):
+                candidates = []
                 package, separator, relative = name[9:].partition('/')
                 if separator:
                     root = self._package_root(package)
                     if root:
-                        candidates.insert(0, root/relative)
+                        candidates.append(root/relative)
+            elif name.startswith('Assets/'):
+                candidates = [self.project/name]
             else:
                 candidates.extend([self.project/name, self.project/'Assets'/name])
         for path in candidates:

@@ -3,9 +3,86 @@ import json
 import httpx
 import pytest
 from langchain_openai import ChatOpenAI
+from langchain_core.messages import AIMessage, ToolMessage
 from replaylab_agent.connectors.openai_compatibility import compatible_chat_model
 from replaylab_agent.deep_engine import _langchain_tool
+from replaylab_agent.errors import ProviderRequestError
 from replaylab_agent.provider_diagnostics import provider_failure_metadata
+
+
+@pytest.mark.parametrize("block", [
+    dict(type="function_call", id="fc_1", call_id=None, name="inspect", arguments='{"event":42}'),
+    dict(type="tool_call", id=None, name="inspect", args={"event": 42}),
+])
+def test_missing_responses_block_id_uses_one_matching_structured_call(block):
+    model = compatible_chat_model(ChatOpenAI, dict(model="fixture", api_key="test-key",
+                                                  use_responses_api=True))
+    message = AIMessage(content=[block], tool_calls=[dict(name="inspect", id="call_1", args={"event": 42})])
+    history = [message, ToolMessage(content="ok", tool_call_id="call_1")]
+    checkpoint = message.model_dump()
+    payload = model._get_request_payload(history)["input"]
+    assert [(item["type"], item["call_id"]) for item in payload] == [
+        ("function_call", "call_1"), ("function_call_output", "call_1")]
+    assert json.loads(payload[0]["arguments"]) == {"event": 42}
+    if "call_id" in block:
+        assert payload[0]["id"] == "fc_1"
+    assert message.model_dump() == checkpoint
+
+
+@pytest.mark.parametrize("responses", [True, False])
+def test_missing_call_id_uses_unique_named_result_not_position(responses):
+    model = compatible_chat_model(ChatOpenAI, dict(model="fixture", api_key="test-key",
+                                                  use_responses_api=responses))
+    assistant = AIMessage(content="", tool_calls=[
+        dict(name="inspect", id=None, args={}), dict(name="other", id="existing", args={})])
+    payload = model._get_request_payload([assistant,
+        ToolMessage(content="one", name="other", tool_call_id="existing"),
+        ToolMessage(content="two", name="inspect", tool_call_id="real")])
+    if responses:
+        assert [item["call_id"] for item in payload["input"]] == ["real", "existing", "existing", "real"]
+    else:
+        assert [c["id"] for c in payload["messages"][0]["tool_calls"]] == ["real", "existing"]
+    assert assistant.tool_calls[0]["id"] is None
+
+
+@pytest.mark.parametrize("responses", [True, False])
+def test_ambiguous_call_ids_are_not_sent_or_retried(responses):
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(400)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = compatible_chat_model(ChatOpenAI, dict(model="fixture", api_key="test-key",
+            use_responses_api=responses, max_retries=2, http_client=client))
+        history = [AIMessage(content="", tool_calls=[
+            dict(name="inspect", id=None, args={"i": 1}), dict(name="inspect", id=None, args={"i": 2})]),
+            ToolMessage(content="one", name="inspect", tool_call_id="first"),
+            ToolMessage(content="two", name="inspect", tool_call_id="second")]
+        with pytest.raises(ProviderRequestError, match="call_id") as failure:
+            model.invoke(history)
+    assert not requests
+    assert not provider_failure_metadata(failure.value)["retryable"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_gateway_503_invalid_call_id_is_permanent_and_does_not_repeat(asynchronous):
+    calls = []
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(503, json={"error": {"type": "service_unavailable_error",
+            "message": "Invalid type for 'input .call_id': expected a string, but got null instead."}})
+    transport = httpx.MockTransport(handler)
+    model = compatible_chat_model(ChatOpenAI, dict(model="fixture", api_key="test-key",
+        base_url="https://gateway.invalid/v1", use_responses_api=True, max_retries=2,
+        http_client=httpx.Client(transport=transport), http_async_client=httpx.AsyncClient(transport=transport)))
+    with pytest.raises(ProviderRequestError, match="call_id") as failure:
+        if asynchronous:
+            asyncio.run(model.ainvoke("status"))
+        else:
+            model.invoke("status")
+    assert calls == ["/v1/responses"]
+    assert provider_failure_metadata(failure.value)["errorCode"] == "provider-configuration"
+    assert not provider_failure_metadata(failure.value)["retryable"]
 
 
 def test_descriptionless_generated_tool_registers_with_real_langchain():
